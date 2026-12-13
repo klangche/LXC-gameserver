@@ -1,8 +1,14 @@
 #!/bin/bash
 # Fake pct for tests: logs every call; "pct exec CT -- cmd" runs cmd here (inside the sandbox).
+# /run/fake-ct-list: what "pct list" shows; /run/fake-no-snapshot: storage without snapshots.
 echo "pct $*" >> /var/log/fake-pve.log
 case "$1" in
   status) [ -f /run/fake-ct-created ] && echo "status: running" || exit 2 ;;
+  list)
+    echo "VMID       Status     Lock         Name"
+    cat /run/fake-ct-list 2> /dev/null
+    ;;
+  snapshot) [ ! -f /run/fake-no-snapshot ] ;;
   exec)
     shift 2; [ "$1" = -- ] && shift
     exec "$@"

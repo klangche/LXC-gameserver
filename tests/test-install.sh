@@ -38,4 +38,53 @@ check "gameserver-check passes, helper file only as INFO" "0 1" "$? $(grep -c 'I
 bash /opt/valheim/install-server-commands.sh valheim > /dev/null 2>&1
 check "the helper's /usr/bin/update is unchanged after a re-install" 0 "$(md5sum --quiet -c /tmp/helper-update.md5 > /dev/null 2>&1; echo $?)"
 [ "$FAILS" = 0 ] || cat /tmp/check.log
+
+# MCP: installed in every LXC, and the installer shows how to connect an AI assistant
+check "command gameserver-mcp" /usr/local/bin/gameserver-mcp "$(type -P gameserver-mcp)"
+check "install output: Claude Code line" 1 "$(echo "$OUT" | grep -c 'claude mcp add gameserver-.* -- ssh -T root@.* gameserver-mcp serve')"
+check "install output: JSON config for other clients" 1 "$(echo "$OUT" | grep -c '"mcpServers"')"
+check "install output: how to update later" 1 "$(echo "$OUT" | grep -c "choose 'Update an existing one'")"
+gameserver-mcp test > /tmp/mcp-test.log 2>&1
+check "gameserver-mcp test passes" "0 1" "$? $(grep -c 'gameserver-mcp OK' /tmp/mcp-test.log)"
+check "menu mentions gameserver-mcp" 2 "$(gameserver-help | grep -c 'gameserver-mcp')"
+
+# ---- Running the installer again on a host with this LXC ----
+echo "105        running                 gameserver-valheim-friends" > /run/fake-ct-list
+snap() { (cd /opt/valheim && sha256sum passwords.env .env; stat -c '%n %a' passwords.env) ; sha256sum /etc/gameserver-autoupdate.conf; }
+snap > /tmp/before.snap
+cp -r "$BARE" /root/bare.git
+printf 'REPO_URL=file:///root/bare.git\nREPO_BRANCH=main\nREPO_DIR=/opt/lxc-gameserver\nBACKUP_ROOT=/var/backups/gameserver\n' > /etc/gameserver-repo.conf
+: > /var/log/fake-helper.env
+
+OUT2=$(printf '\n' | var_action=new var_game=valheim var_servername="Friends" var_mcp=no \
+  GS_RAW="file://$REPO" GS_API="file:///nonexistent" DOCKER_HELPER="file://$REPO/tests/fake-pve/docker-helper.sh" \
+  bash "$REPO/install.sh" 2>&1)
+check "same LXC name again: refused, helper never run" "1 1 0" "$? $(echo "$OUT2" | grep -c 'already exists (CT 105)') $(wc -l < /var/log/fake-helper.env)"
+
+OUT3=$(printf '2\n105\ny\ny\n' | GS_RAW="file://$REPO" GS_API="file:///nonexistent" bash "$REPO/install.sh" 2>&1)
+RC=$?
+check "update via the installer: menu lists the LXC" 1 "$(echo "$OUT3" | grep -c 'CT 105 .*gameserver-valheim-friends')"
+check "update via the installer: exit 0" 0 "$RC"
+check "update via the installer: snapshot first" 1 "$(grep -c '^pct snapshot 105 gs-update-' /var/log/fake-pve.log)"
+check "update via the installer: preview, then gameserver-update-lxc ran" "1 1" "$(echo "$OUT3" | grep -c 'Dry run: nothing was changed') $(echo "$OUT3" | grep -c 'is up to date. Game data, passwords and settings were kept')"
+check "update via the installer: passwords, .env and settings unchanged" "" "$(snap | diff /tmp/before.snap -)"
+check "update via the installer: temporary script removed" 0 "$(ls /tmp/gs-update-lxc-*.sh 2>/dev/null | wc -l)"
+check "update via the installer: helper never run" 0 "$(wc -l < /var/log/fake-helper.env)"
+[ "$RC" = 0 ] || echo "$OUT3" | tail -n 40
+
+# Answering no to the preview changes nothing
+OUT4=$(printf 'n\n' | var_update_ctid=105 var_snapshot=no GS_RAW="file://$REPO" bash "$REPO/install.sh" 2>&1)
+check "update cancelled at the preview: exit 2, nothing changed" "2 1" "$? $(echo "$OUT4" | grep -c 'Cancelled. Nothing was changed.')"
+
+# Storage without snapshots: asks before continuing, default no
+touch /run/fake-no-snapshot
+OUT5=$(printf '\n\n' | var_update_ctid=105 GS_RAW="file://$REPO" bash "$REPO/install.sh" 2>&1)
+check "no snapshot possible: stops unless confirmed" "2 1" "$? $(echo "$OUT5" | grep -c 'cannot take snapshots')"
+rm -f /run/fake-no-snapshot
+
+# A hand-made LXC (no /etc/gameserver.conf) is never touched
+mv /etc/gameserver.conf /tmp/gameserver.conf.keep
+OUT6=$(var_update_ctid=105 GS_RAW="file://$REPO" bash "$REPO/install.sh" < /dev/null 2>&1)
+check "LXC without gameserver.conf: exit 2, pointed to the migration guide" "2 1" "$? $(echo "$OUT6" | grep -c 'migrate-existing-lxc.md')"
+mv /tmp/gameserver.conf.keep /etc/gameserver.conf
 done_tests

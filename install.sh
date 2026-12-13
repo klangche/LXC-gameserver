@@ -4,7 +4,9 @@
 # Asks for the game, runs the community-scripts Docker helper with the game's settings,
 # then installs the game server, passwords and the gameserver-* commands inside the LXC.
 # The helper is run exactly as community-scripts publishes it; nothing it installs is changed.
-# Optional: var_mcp (yes/no), var_game, var_cpu, var_ram, var_disk, var_os, var_ctid, var_servername, var_version, GS_RAW
+# Run it again on a host that already has game LXCs to update one of them instead: its data,
+# passwords and settings are kept (snapshot first, then gameserver-update-lxc with backup + rollback).
+# Optional: var_action (new/update), var_update_ctid, var_snapshot (yes/no), var_mcp (yes/no), var_game, var_cpu, var_ram, var_disk, var_os, var_ctid, var_servername, var_version, GS_RAW
 set -euo pipefail
 
 GS_RAW="${GS_RAW:-https://raw.githubusercontent.com/klangche/LXC-gameserver/main}"
@@ -14,6 +16,103 @@ DOCKER_HELPER="${DOCKER_HELPER:-https://raw.githubusercontent.com/community-scri
 die() { echo "ERROR: $*" >&2; exit 1; }
 command -v pct > /dev/null 2>&1 || die "Run this on a Proxmox VE host."
 [ "$(id -u)" -eq 0 ] || die "Run as root."
+
+yes_no() {  # yes_no QUESTION DEFAULT(y/n) [PRESET]
+  local A="${3:-}"
+  [ -n "$A" ] || read -r -p "$1 [$([ "$2" = y ] && echo Y/n || echo y/N)]: " A
+  A="${A:-$2}"
+  case "$A" in y | Y | yes | YES | 1 | true) return 0 ;; *) return 1 ;; esac
+}
+
+# ---- 0. New server, or update an existing one ----
+# Existing game LXCs (name gameserver-<game>-<servername>): "VMID|status|name"
+EXISTING=()
+while read -r id st rest
+do
+  name="${rest##* }"
+  [[ "$id" =~ ^[0-9]+$ ]] && [[ "$name" == gameserver-* ]] && EXISTING+=("$id|$st|$name")
+done < <(pct list 2> /dev/null || true)
+
+ACTION="${var_action:-}"
+[ -n "${var_update_ctid:-}" ] && ACTION="${ACTION:-update}"
+if [ -z "$ACTION" ] && [ "${#EXISTING[@]}" -gt 0 ]
+then
+  echo "=== Game server LXCs on this host ==="
+  for e in "${EXISTING[@]}"
+  do
+    IFS='|' read -r id st name <<< "$e"
+    printf '  CT %-6s %-9s %s\n' "$id" "$st" "$name"
+  done
+  echo "  1) Install a new game server"
+  echo "  2) Update an existing one (game data, passwords and settings are kept)"
+  read -r -p "Choose [1]: " ACTION
+fi
+case "${ACTION:-new}" in 2 | update | u) ACTION=update ;; *) ACTION=new ;; esac
+
+# Updates one existing LXC to the newest version of the commands. Never touches game data,
+# passwords.env, .env or settings: gameserver-update-lxc backs everything up, verifies and rolls back.
+update_existing() {
+  local CT="${var_update_ctid:-}" STAMP TMP RC
+  if [ -z "$CT" ]
+  then
+    read -r -p "CT ID to update: " CT
+  fi
+  [[ "$CT" =~ ^[0-9]+$ ]] || die "Invalid CT ID '$CT'."
+  pct status "$CT" 2> /dev/null | grep -q running || die "CT $CT is not running. Start it first: pct start $CT"
+  if ! pct exec "$CT" -- test -f /etc/gameserver.conf
+  then
+    echo "CT $CT has no /etc/gameserver.conf: it was set up by hand or by a very old version."
+    echo "Nothing was changed. Migrate it step by step with:"
+    echo "  https://github.com/klangche/LXC-gameserver/blob/main/docs/migrate-existing-lxc.md"
+    exit 2
+  fi
+
+  # Extra safety net: a Proxmox snapshot of the whole LXC (if its storage supports snapshots)
+  STAMP="$(date +%Y%m%d%H%M%S)"
+  if yes_no "Take a Proxmox snapshot of CT $CT first (instant way back)?" y "${var_snapshot:-}"
+  then
+    if pct snapshot "$CT" "gs-update-$STAMP" --description "before LXC-gameserver update" > /dev/null 2>&1
+    then
+      echo "  snapshot gs-update-$STAMP created (undo everything: pct rollback $CT gs-update-$STAMP)"
+    else
+      echo "  This storage cannot take snapshots. A full backup is: vzdump $CT --mode snapshot --compress zstd"
+      echo "  (gameserver-update-lxc still makes its own verified backup of data and configuration.)"
+      yes_no "Continue without a snapshot?" n "${var_snapshot_continue:-}" || { echo "Cancelled. Nothing was changed."; exit 2; }
+    fi
+  fi
+
+  # Tools gameserver-update-lxc needs (older installs may not have git)
+  pct exec "$CT" -- bash -c "command -v git > /dev/null && command -v flock > /dev/null || { apt-get update -qq && apt-get install -y -qq git util-linux; }" > /dev/null || true
+
+  # Always the newest gameserver-update-lxc, so that older versions (even those without it) update the same way
+  TMP="/tmp/gs-update-lxc-$STAMP.sh"
+  curl -fsSL "$GS_RAW/lib/update-lxc.sh" | pct exec "$CT" -- tee "$TMP" > /dev/null || die "Could not download update-lxc.sh."
+  echo
+  echo "=== Preview (nothing is changed) ==="
+  set +e
+  pct exec "$CT" -- bash "$TMP" --dry-run
+  RC=$?
+  if [ "$RC" = 0 ] && yes_no "Apply this update to CT $CT?" n "${var_update_yes:-}"
+  then
+    pct exec "$CT" -- bash "$TMP" --yes
+    RC=$?
+  elif [ "$RC" = 0 ]
+  then
+    RC=2
+    echo "Cancelled. Nothing was changed."
+  fi
+  set -e
+  pct exec "$CT" -- rm -f "$TMP" || true
+  case "$RC" in
+    0) echo; echo "CT $CT is up to date. Game data, passwords and settings were kept." ;;
+    2) echo; echo "Stopped before any change (see above). Nothing was changed." ;;
+    3) echo; echo "The update failed and was rolled back automatically (see above)." ;;
+    *) echo; echo "The update reported a problem (exit $RC). Check the output above; backups are in /var/backups/gameserver in the LXC." ;;
+  esac
+  [ "$RC" = 0 ] && pct exec "$CT" -- gameserver-mcp setup 2> /dev/null || true
+  exit "$RC"
+}
+[ "$ACTION" = update ] && update_existing
 
 # ---- 1. Game ----
 GAMES=()
@@ -91,6 +190,13 @@ done
 SLUG="$(slug "$SERVERNAME")"
 HOSTNAME_CT="gameserver-$GAME-$SLUG"
 HOSTNAME_CT="${HOSTNAME_CT:0:63}"
+for e in "${EXISTING[@]}"
+do
+  if [ "${e##*|}" = "$HOSTNAME_CT" ]
+  then
+    die "An LXC named $HOSTNAME_CT already exists (CT ${e%%|*}); it is left alone. Pick another servername, or run again and choose 'Update an existing one'."
+  fi
+done
 echo "LXC name: $HOSTNAME_CT"
 
 # ---- 3. Passwords (all mandatory; empty input = generated) ----
@@ -118,7 +224,7 @@ done
 MCP="${var_mcp:-}"
 if [ -z "$MCP" ]
 then
-  read -r -p "Add an MCP server container (for opencode or similar on the same network, no authentication)? [y/N]: " MCP
+  read -r -p "Also add the filesystem MCP container (raw file access to /opt over HTTP, no authentication)? The gameserver-mcp server is always installed. [y/N]: " MCP
 fi
 case "$MCP" in y | Y | yes | YES | 1 | true) MCP=yes ;; *) MCP=no ;; esac
 
@@ -168,5 +274,8 @@ fi
 IP="$(pct exec "$CTID" -- hostname -I 2> /dev/null | awk '{print $1}')"
 echo
 echo "Done. $TITLE server '$HOSTNAME_CT' (CT $CTID) is starting at ${IP:-unknown}."
-[ "$MCP" = "yes" ] && echo "MCP server (streamable HTTP, filesystem access to /opt) at http://${IP:-unknown}:8000/mcp - LAN only, no authentication."
 echo "Enter it with: pct enter $CTID   (commands: gameserver-help, gameserver-password, gameserver-status, ...)"
+# How to connect an AI assistant (gameserver-mcp is installed in every LXC; also: gameserver-mcp in the LXC)
+pct exec "$CTID" -- gameserver-mcp setup 2> /dev/null || true
+[ "$MCP" = "yes" ] && echo "Filesystem MCP container (streamable HTTP, files in /opt) at http://${IP:-unknown}:8000/mcp - LAN only, no authentication."
+echo "Update this server later: run this installer again and choose 'Update an existing one', or gameserver-update-lxc in the LXC."
