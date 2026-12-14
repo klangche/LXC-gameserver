@@ -1,29 +1,45 @@
 #!/usr/bin/env python3
-"""gameserver-mcp: MCP server (stdio) that lets an AI assistant manage this game server.
+"""gameserver-mcp: MCP server (stdio) for AI assistants, in "code mode".
 
-Started by the command "gameserver-mcp serve" (or "gameserver-mcp" with no terminal), normally
-over SSH from the AI client:  ssh -T root@<lxc-ip> gameserver-mcp serve
-Every tool runs one of the gameserver-* commands, so it behaves exactly like typing it.
-Passwords are never read or returned. Standard library only (python3 is already installed).
+Instead of one tool per action (13 tool definitions that the model reads on every turn), the
+server offers two tools, the same shape as Cloudflare's Code Mode:
 
-Speaks both MCP protocol styles: the stateless 2026-07-28 revision (server/discover, version in
-_meta of every request) and the older initialize handshake (2024-11-05 .. 2025-11-25).
+  search_api(query)  find the functions of the typed API `gs` (signatures and one-line docs)
+  run_code(code)     run a short Python script that calls `gs.<function>()` and prints the result
+
+Only the gs API is reachable from the script: no imports, no files, no shell. Every gs function
+runs one of the gameserver-* commands, exactly as typing it would. Passwords are never read.
+
+Started over SSH by the AI client:  ssh -T root@<lxc-ip> gameserver-mcp serve
+Standard library only (python3 is already installed on every LXC).
+
+Protocol: MCP 2026-07-28 (server/discover, version in _meta) and the older initialize handshake.
 """
+import builtins
+import contextlib
+import inspect
+import io
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 
 SERVER_NAME = "lxc-gameserver"
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "2.0.0"
 SUPPORTED = ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 STATELESS = "2026-07-28"
 LIB = "/usr/local/lib/gameserver"
 BIN = "/usr/local/bin"
 CONF = "/etc/gameserver.conf"
 MAX_OUTPUT = 30000
+CODE_TIMEOUT = 900  # seconds for one run_code call (an update can take a while)
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\r")
+
+
+class GsError(RuntimeError):
+    """A gameserver command failed (exit code != 0). The message holds its output."""
 
 
 def read_conf():
@@ -41,14 +57,6 @@ def read_conf():
 
 GAME = read_conf().get("GAME", "game")
 
-INSTRUCTIONS = (
-    "Manages the %s game server in this LXC container. Every tool runs one of the server's "
-    "gameserver-* commands and returns its output. Read-only tools (status, players, server_log, "
-    "versions, auto_update_status, check) are always safe. start/stop/restart/update interrupt "
-    "players: check 'players' first and tell the user. 'update' makes a savegame backup before it "
-    "updates the game. Passwords are not available through this server." % GAME
-)
-
 
 def run(argv, timeout):
     env = dict(os.environ, GS_NO_BANNER="1", TERM="dumb", NO_COLOR="1",
@@ -58,142 +66,220 @@ def run(argv, timeout):
                            stderr=subprocess.STDOUT, timeout=timeout, env=env)
         out, code = p.stdout.decode("utf-8", "replace"), p.returncode
     except subprocess.TimeoutExpired as e:
-        out = (e.stdout or b"").decode("utf-8", "replace")
-        out += "\n[stopped after %d seconds]" % timeout
+        out = (e.stdout or b"").decode("utf-8", "replace") + "\n[stopped after %d seconds]" % timeout
         code = 124
     except OSError as e:
         out, code = "cannot run %s: %s" % (argv[0], e), 127
-    out = ANSI.sub("", out).strip()
-    if len(out) > MAX_OUTPUT:
-        out = "[... %d characters cut ...]\n" % (len(out) - MAX_OUTPUT) + out[-MAX_OUTPUT:]
-    return code, out
+    return code, ANSI.sub("", out).strip()
 
 
 def cmd(name, *args, timeout=120):
-    return run([os.path.join(BIN, name)] + list(args), timeout)
+    """Run a gameserver-* command; return its output, raise GsError on failure."""
+    code, out = run([os.path.join(BIN, name)] + [str(a) for a in args], timeout)
+    if code != 0:
+        raise GsError("%s exited with code %d:\n%s" % (name, code, out))
+    return out
 
 
 def lib(func, *args, timeout=60):
-    script = ". %s/common.sh && %s \"$@\"" % (LIB, func)
-    return run(["bash", "-c", script, "gameserver-mcp"] + [str(a) for a in args], timeout)
+    script = '. %s/common.sh && %s "$@"' % (LIB, func)
+    code, out = run(["bash", "-c", script, "gameserver-mcp"] + [str(a) for a in args], timeout)
+    if code != 0:
+        raise GsError("%s exited with code %d:\n%s" % (func, code, out))
+    return out
 
 
-def t_players(_):
-    code, out = lib("gs_au_players", timeout=20)
-    if code == 0 and out.strip().isdigit():
-        return 0, "%s player(s) online" % out.strip()
-    return 0, "unknown (the server is not answering the player query, or this game has none)"
+def need_bool(name, value):
+    if not isinstance(value, bool):
+        raise TypeError("%s must be True or False" % name)
 
 
-def t_server_log(a):
-    lines = a.get("lines", 100)
-    if not isinstance(lines, int) or isinstance(lines, bool) or not 1 <= lines <= 1000:
-        raise ValueError("lines must be a whole number from 1 to 1000")
-    return lib("gs_logtail", lines, timeout=60)
+def need_int(name, value, low, high):
+    if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
+        raise TypeError("%s must be a whole number from %d to %d" % (name, low, high))
 
 
-def t_auto_update_set(a):
-    enabled = a.get("enabled")
-    if not isinstance(enabled, bool):
-        raise ValueError("enabled must be true or false")
-    return cmd("gameserver-auto-update", "on" if enabled else "off")
+class GameServerApi:
+    """The typed API that run_code scripts call as `gs.<name>(...)`. Each method is documented
+    by search_api. Methods that change the server say so in their doc line."""
 
+    def status(self):
+        """Container/service status and the last log lines."""
+        return cmd("gameserver-status")
 
-def t_update_lxc(a):
-    dry_run = a.get("dry_run", True)
-    if not isinstance(dry_run, bool):
-        raise ValueError("dry_run must be true or false")
-    if dry_run:
+    def players(self):
+        """Number of players online right now, or None if unknown. Check before stop/restart/update."""
+        try:
+            out = lib("gs_au_players", timeout=20).strip()
+        except GsError:  # no player query for this game, or the server is not answering
+            return None
+        return int(out) if out.isdigit() else None
+
+    def server_log(self, lines=100):
+        """Last `lines` lines of the game server log (1..1000). Not live."""
+        need_int("lines", lines, 1, 1000)
+        return lib("gs_logtail", lines, timeout=60)
+
+    def versions(self):
+        """Installed vs latest game version. Contacts Docker Hub or Steam."""
+        return cmd("gameserver-versions", timeout=300)
+
+    def check(self):
+        """Check the gameserver-* commands and startup files for problems. Changes nothing."""
+        return cmd("gameserver-check")
+
+    def auto_update_status(self):
+        """Automatic game update settings and the last auto-update log lines."""
+        return (cmd("gameserver-auto-update", "status") + "\n\n=== log ===\n"
+                + cmd("gameserver-auto-update", "log"))
+
+    def auto_update(self, enabled):
+        """CHANGES: switch automatic game updates on (True) or off (False)."""
+        need_bool("enabled", enabled)
+        return cmd("gameserver-auto-update", "on" if enabled else "off")
+
+    def start(self):
+        """CHANGES: start the game server."""
+        return cmd("gameserver-start", timeout=600)
+
+    def stop(self):
+        """CHANGES: stop the game server. Players are disconnected."""
+        return cmd("gameserver-stop", timeout=600)
+
+    def restart(self):
+        """CHANGES: restart the game server. Players are disconnected."""
+        return cmd("gameserver-restart", timeout=600)
+
+    def backup(self):
+        """CHANGES: savegame backup into the game folder's backups/."""
+        return cmd("gameserver-backup", timeout=1800)
+
+    def update(self):
+        """CHANGES: back up the savegame, update the game and restart. Takes minutes; players are disconnected."""
+        return cmd("gameserver-update", timeout=3600)
+
+    def update_lxc(self, apply=False):
+        """Preview (apply=False, default) or apply (apply=True) an update of this LXC's commands
+        from Git. Game data, passwords and settings are kept; it backs up and rolls back on failure.
+        CHANGES only when apply=True."""
+        need_bool("apply", apply)
+        if apply:
+            return cmd("gameserver-update-lxc", "--yes", timeout=3600)
         return cmd("gameserver-update-lxc", "--dry-run", timeout=600)
-    return cmd("gameserver-update-lxc", "--yes", timeout=3600)
 
 
-NO_ARGS = {"type": "object", "properties": {}, "additionalProperties": False}
-RO = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
-CHANGE = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
+GS = GameServerApi()
 
-# name, title, description, input schema, annotations, handler (deterministic order)
+
+def api_entries():
+    """(signature, doc) for every public method of the API, in definition order."""
+    out = []
+    for name, fn in vars(GameServerApi).items():
+        if name.startswith("_") or not callable(fn):
+            continue
+        sig = str(inspect.signature(fn)).replace("(self, ", "(").replace("(self)", "()")
+        out.append(("gs.%s%s" % (name, sig), (fn.__doc__ or "").strip()))
+    return out
+
+
+def search_api(query):
+    words = (query or "").strip().lower().split()
+    hits = [(s, d) for s, d in api_entries()
+            if not words or any(w in (s + " " + d).lower() for w in words)]
+    if not hits:
+        return "No function matches '%s'. Call search_api with no query for the whole API." % query
+    return "\n".join("%s\n    %s" % (s, d) for s, d in hits)
+
+
+SAFE_BUILTINS = {n: getattr(builtins, n) for n in (
+    "print", "len", "range", "str", "int", "float", "bool", "list", "dict", "set", "tuple",
+    "sorted", "min", "max", "sum", "enumerate", "zip", "any", "all", "isinstance", "repr",
+    "round", "abs", "Exception", "RuntimeError", "ValueError", "TypeError", "KeyError",
+    "None", "True", "False")}
+
+
+class _Timeout(Exception):
+    pass
+
+
+def _on_alarm(signum, frame):
+    raise _Timeout()
+
+
+def run_code(code):
+    """Returns (text, is_error). Script errors are shown to the model; the server keeps running."""
+    if not isinstance(code, str) or not code.strip():
+        raise TypeError("code must be a non-empty string")
+    buf = io.StringIO()
+    scope = {"__builtins__": dict(SAFE_BUILTINS), "gs": GS}
+    old = signal.signal(signal.SIGALRM, _on_alarm)
+    signal.alarm(CODE_TIMEOUT)
+    error = None
+    try:
+        with contextlib.redirect_stdout(buf):
+            exec(compile(code, "<run_code>", "exec"), scope)
+    except _Timeout:
+        error = "stopped: the script ran longer than %d seconds" % CODE_TIMEOUT
+    except Exception as e:
+        error = "%s: %s" % (type(e).__name__, e)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+    text = buf.getvalue().rstrip()
+    if len(text) > MAX_OUTPUT:
+        text = "[... %d characters cut ...]\n" % (len(text) - MAX_OUTPUT) + text[-MAX_OUTPUT:]
+    if error:
+        text = (text + "\n" if text else "") + "Error " + error
+    return text or "(no output: use print() to return a value)", error is not None
+
+
+INSTRUCTIONS = (
+    "Manages the %s game server in this LXC. Two tools: search_api finds the functions of the "
+    "typed API `gs`; run_code runs a short Python script that calls them and prints the result. "
+    "Write one script per task instead of many calls. Read-only functions are always safe. "
+    "Functions marked CHANGES act at once: check gs.players() and tell the user before stop, "
+    "restart or update. Passwords are not available." % GAME
+)
+
 TOOLS = [
-    ("status", "Server status",
-     "Container/service status and the last lines of the server log (gameserver-status).",
-     NO_ARGS, RO, lambda a: cmd("gameserver-status")),
-    ("players", "Players online",
-     "Number of players online right now (Steam query or Minecraft RCON). Check this before "
-     "stopping, restarting or updating.",
-     NO_ARGS, RO, t_players),
-    ("server_log", "Server log",
-     "The last lines of the game server log (not live).",
-     {"type": "object", "properties": {"lines": {"type": "integer", "minimum": 1, "maximum": 1000,
-                                                 "default": 100, "description": "How many lines"}},
-      "additionalProperties": False},
-     RO, t_server_log),
-    ("versions", "Game versions",
-     "Installed vs latest game version (gameserver-versions). Contacts Docker Hub/Steam.",
-     NO_ARGS, dict(RO, openWorldHint=True), lambda a: cmd("gameserver-versions", timeout=300)),
-    ("auto_update_status", "Auto-update settings",
-     "Automatic game update settings and the last lines of its log.",
-     NO_ARGS, RO,
-     lambda a: (lambda s, l: (s[0], s[1] + "\n\n=== Last auto-update log lines ===\n" + l[1]))(
-         cmd("gameserver-auto-update", "status"), cmd("gameserver-auto-update", "log"))),
-    ("check", "Health check",
-     "Checks the gameserver-* commands and shell startup files for problems (gameserver-check). "
-     "Changes nothing.",
-     NO_ARGS, RO, lambda a: cmd("gameserver-check")),
-    ("start", "Start server", "Start the game server (gameserver-start).",
-     NO_ARGS, CHANGE, lambda a: cmd("gameserver-start", timeout=600)),
-    ("stop", "Stop server",
-     "Stop the game server (gameserver-stop). Players are disconnected.",
-     NO_ARGS, dict(CHANGE, destructiveHint=True), lambda a: cmd("gameserver-stop", timeout=600)),
-    ("restart", "Restart server",
-     "Restart the game server (gameserver-restart). Players are disconnected.",
-     NO_ARGS, dict(CHANGE, destructiveHint=True), lambda a: cmd("gameserver-restart", timeout=600)),
-    ("backup", "Backup savegame",
-     "Make a savegame backup in the game folder's backups/ (gameserver-backup).",
-     NO_ARGS, dict(CHANGE, idempotentHint=False), lambda a: cmd("gameserver-backup", timeout=1800)),
-    ("update", "Update game",
-     "Back up the savegame, update the game (image/server files) and restart (gameserver-update). "
-     "Players are disconnected. Can take many minutes.",
-     NO_ARGS, dict(CHANGE, destructiveHint=True, openWorldHint=True),
-     lambda a: cmd("gameserver-update", timeout=3600)),
-    ("auto_update_set", "Turn auto-update on/off",
-     "Switch automatic game updates on or off (gameserver-auto-update on|off).",
-     {"type": "object", "properties": {"enabled": {"type": "boolean"}}, "required": ["enabled"],
-      "additionalProperties": False},
-     CHANGE, t_auto_update_set),
-    ("update_lxc", "Update the server commands",
-     "Update this LXC's gameserver-* commands and compose file from the Git repository "
-     "(gameserver-update-lxc). Game data, passwords and settings are kept; it backs up first and "
-     "rolls back on failure. dry_run=true (default) only shows what would change. Exit code 2 "
-     "means it stopped for a decision and nothing was changed.",
-     {"type": "object", "properties": {"dry_run": {"type": "boolean", "default": True}},
-      "additionalProperties": False},
-     dict(CHANGE, idempotentHint=False, openWorldHint=True), t_update_lxc),
+    {"name": "search_api",
+     "title": "Search the game server API",
+     "description": "Find functions of the game server API `gs` (signatures and what they do). "
+                    "Call with no query for the whole API. Use it before run_code if unsure.",
+     "inputSchema": {"type": "object", "properties": {
+         "query": {"type": "string", "description": "Words to look for, e.g. 'log' or 'update'"}},
+         "additionalProperties": False},
+     "annotations": {"title": "Search the game server API", "readOnlyHint": True,
+                     "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
+    {"name": "run_code",
+     "title": "Run a script against the game server",
+     "description": "Run a short Python script. It can call gs.<function>() from search_api, use "
+                    "print() for results, and loop or branch. No imports, files or shell. "
+                    "Functions marked CHANGES act immediately. A script may run up to %d seconds."
+                    % CODE_TIMEOUT,
+     "inputSchema": {"type": "object", "properties": {
+         "code": {"type": "string", "description": "Python script; use print() to return results"}},
+         "required": ["code"], "additionalProperties": False},
+     "annotations": {"title": "Run a script against the game server", "readOnlyHint": False,
+                     "destructiveHint": True, "idempotentHint": False, "openWorldHint": True}},
 ]
-BY_NAME = {t[0]: t for t in TOOLS}
-
-
-def tool_list():
-    return [{"name": n, "title": ti, "description": d, "inputSchema": s,
-             "annotations": dict(an, title=ti)} for n, ti, d, s, an, _ in TOOLS]
 
 
 def call_tool(params):
     name = params.get("name")
     args = params.get("arguments") or {}
-    if name not in BY_NAME:
-        raise LookupError("unknown tool: %s" % name)
     if not isinstance(args, dict):
         raise ValueError("arguments must be an object")
-    try:
-        code, out = BY_NAME[name][5](args)
-    except ValueError as e:
-        return {"content": [{"type": "text", "text": str(e)}], "isError": True}
-    text = out or "(no output)"
-    if code != 0:
-        text += "\n[exit code %d]" % code
-    return {"content": [{"type": "text", "text": text}],
-            "structuredContent": {"exitCode": code, "output": out},
-            "isError": code != 0}
+    if name == "search_api":
+        text, err = search_api(args.get("query", "")), False
+    elif name == "run_code":
+        try:
+            text, err = run_code(args.get("code"))
+        except TypeError as e:
+            text, err = str(e), True
+    else:
+        raise LookupError("unknown tool: %s" % name)
+    return {"content": [{"type": "text", "text": text}], "isError": err}
 
 
 class RpcError(Exception):
@@ -216,15 +302,14 @@ def handle(method, params):
         want = params.get("protocolVersion")
         legacy = [v for v in SUPPORTED if v != STATELESS]
         return {"protocolVersion": want if want in legacy else legacy[0],
-                "capabilities": CAPABILITIES, "serverInfo": SERVER_INFO,
-                "instructions": INSTRUCTIONS}
+                "capabilities": CAPABILITIES, "serverInfo": SERVER_INFO, "instructions": INSTRUCTIONS}
     if method == "server/discover":
         return {"supportedVersions": SUPPORTED, "capabilities": CAPABILITIES,
                 "instructions": INSTRUCTIONS, "ttlMs": 3600000, "cacheScope": "private"}
     if method == "ping":
         return {}
     if method == "tools/list":
-        return {"tools": tool_list(), "ttlMs": 3600000, "cacheScope": "private"}
+        return {"tools": TOOLS, "ttlMs": 3600000, "cacheScope": "private"}
     if method == "tools/call":
         try:
             return call_tool(params)

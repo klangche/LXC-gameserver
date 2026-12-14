@@ -68,7 +68,7 @@ Also: `gameserver-auto-update on`, `off`, `status` and `log` (log file: `/var/lo
 
 ## AI assistants (MCP)
 
-Every LXC has `gameserver-mcp`, an [MCP](https://modelcontextprotocol.io) server that lets Claude or another AI assistant manage the game server: status, players online, server log, start/stop/restart, backup, game update, auto-update on/off and `gameserver-update-lxc` (dry run by default). Each tool runs the matching `gameserver-*` command. Passwords are never sent.
+Every LXC has `gameserver-mcp`, an [MCP](https://modelcontextprotocol.io) server that lets Claude or another AI assistant manage the game server (status, players, log, start/stop/restart, backup, update, auto-update, LXC update). It uses **code mode** (the approach of [Cloudflare's Code Mode](https://blog.cloudflare.com/code-mode-mcp/)): the server offers only two tools, `search_api` and `run_code`. The assistant looks up the functions of a small typed API `gs` and writes one short script that calls them, so a whole task costs one or two calls and very few tokens. Scripts run sandboxed: only `gs` is reachable, with no imports, files or shell. Passwords are never read.
 
 The assistant starts it over SSH, so there is no open port and access is your SSH key. Type `gameserver-mcp` in the LXC (it also appears in the login menu and at the end of the install) for the exact lines with your IP:
 
@@ -84,6 +84,17 @@ Claude Desktop, Cursor, VS Code and other clients (JSON config):
 ```
 
 No SSH in the LXC? Use the Proxmox host instead: `ssh -T root@<proxmox-ip> pct exec <CTID> -- gameserver-mcp serve`. Check it with `gameserver-mcp test`. It speaks MCP 2026-07-28 and the older 2024-11-05 to 2025-11-25 handshake, and needs only Python 3 (already installed).
+
+Example script an assistant might run:
+
+```python
+print(gs.status())
+if gs.players() == 0:
+    gs.update()
+    print("updated")
+else:
+    print("players online, update postponed")
+```
 
 ### Optional filesystem MCP container
 

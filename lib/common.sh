@@ -814,21 +814,22 @@ JSONEOF
   echo
 }
 
-# Startar servern lokalt och gör initialize + tools/list + status
+# Startar servern lokalt: initialize, tools/list och ett run_code-anrop (status)
 gs_mcp_test() {
   local OUT
   OUT=$(printf '%s\n' \
     '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"gameserver-mcp-test","version":"1"}}}' \
     '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
     '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
-    '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"status","arguments":{}}}' \
+    '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_code","arguments":{"code":"print(gs.players())"}}}' \
     | python3 "$GS_MCP_SERVER" 2>/dev/null)
   if [ "$(echo "$OUT" | grep -c '"result"')" = 3 ]
   then
     echo "$OUT" | python3 -c 'import json,sys
 r=[json.loads(l) for l in sys.stdin]
 print("gameserver-mcp OK: %s %s, protocol %s, %d tools" % (r[0]["result"]["serverInfo"]["name"], r[0]["result"]["serverInfo"]["version"], r[0]["result"]["protocolVersion"], len(r[1]["result"]["tools"])))
-print("tools: " + ", ".join(t["name"] for t in r[1]["result"]["tools"]))'
+print("tools: " + ", ".join(t["name"] for t in r[1]["result"]["tools"]))
+print("run_code: " + r[2]["result"]["content"][0]["text"])'
     return 0
   fi
   echo "gameserver-mcp test FAILED:"

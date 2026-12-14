@@ -1,5 +1,5 @@
 #!/bin/bash
-# gameserver-mcp: the MCP server an AI assistant starts over SSH (runs in tests/sandbox.sh).
+# gameserver-mcp (code mode): the MCP server an AI assistant starts over SSH (runs in tests/sandbox.sh).
 . "$REPO/tests/lib.sh"
 install -m 755 "$REPO/tests/fake-docker" /usr/local/bin/docker
 mkdir -p /opt/enshrouded/game/savegame
@@ -28,25 +28,44 @@ check "2026-07-28: server/discover" "2026-07-28 complete private" \
 check "2026-07-28: unsupported version -> -32022" "-32022 1999-01-01" \
   "$(rpc '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"1999-01-01"}}}' | field 'str(r["error"]["code"])+" "+r["error"]["data"]["requested"]')"
 
-TOOLS=$(rpc '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{'"$META"'}}' | field '" ".join(t["name"] for t in r["result"]["tools"])')
-check "tools/list" "status players server_log versions auto_update_status check start stop restart backup update auto_update_set update_lxc" "$TOOLS"
-check "read-only tools are marked read-only" "status players server_log versions auto_update_status check" \
-  "$(rpc '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | field '" ".join(t["name"] for t in r["result"]["tools"] if t["annotations"]["readOnlyHint"])')"
+check "tools/list: exactly two tools (code mode)" "search_api run_code" \
+  "$(rpc '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{'"$META"'}}' | field '" ".join(t["name"] for t in r["result"]["tools"])')"
+check "tool definitions stay small (under 2 KB)" 1 \
+  "$(rpc '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | python3 -c 'import sys; print(int(len(sys.stdin.read()) < 2048))')"
+check "search_api is read-only" True \
+  "$(rpc '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | field 'str(r["result"]["tools"][0]["annotations"]["readOnlyHint"])')"
 
-call() { rpc '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"'"$1"'","arguments":'"${2:-{\}}"'}}'; }
-check "status: runs gameserver-status" "False 1" "$(call status | field 'str(r["result"]["isError"])+" "+str(int("Container status" in r["result"]["content"][0]["text"]))')"
-: > /var/log/fake-docker.log
-check "server_log: last N lines, not followed" "False" "$(call server_log '{"lines":5}' | field 'str(r["result"]["isError"])')"
-check "server_log: docker compose logs --tail 5 without -f" 1 "$(grep -c 'compose logs --no-color --tail 5$' /var/log/fake-docker.log)"
-check "server_log: bad argument is a tool error" "True" "$(call server_log '{"lines":0}' | field 'str(r["result"]["isError"])')"
-check "unknown tool: protocol error -32602" -32602 "$(call nope | field 'r["error"]["code"]')"
-check "players: answers even without a reachable server" 1 "$(call players | field 'r["result"]["content"][0]["text"]' | grep -cE 'player\(s\) online|unknown')"
-call auto_update_set '{"enabled":false}' > /dev/null
-check "auto_update_set false: switched off" 1 "$(grep -c '^AUTO_UPDATE=off' /etc/gameserver-autoupdate.conf)"
-call auto_update_set '{"enabled":true}' > /dev/null
-check "auto_update_set true: switched on" 1 "$(grep -c '^AUTO_UPDATE=on' /etc/gameserver-autoupdate.conf)"
-check "restart: runs docker compose down + up" "False" "$(call restart | field 'str(r["result"]["isError"])')"
-check "passwords never appear in any answer" 0 "$(for t in status server_log auto_update_status check; do call "$t"; done | grep -c 'secret11\|secret22\|secret33')"
+call() { rpc '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"'"$1"'","arguments":'"$2"'}}'; }
+code() { call run_code "$(python3 -c 'import json,sys; print(json.dumps({"code": sys.argv[1]}))' "$1")"; }
+text() { field 'r["result"]["content"][0]["text"]'; }
+
+check "search_api: lists the whole API with signatures" 1 \
+  "$(call search_api '{}' | text | grep -c '^gs.update_lxc(apply=False)')"
+check "search_api: finds by word" "gs.server_log(lines=100)" "$(call search_api '{"query":"log"}' | text | grep -m1 '^gs.server_log')"
+check "search_api: marks changing functions" 7 "$(call search_api '{}' | text | grep -c 'CHANGES')"
+check "run_code: prints a value from the API" "True" "$(code 'print(gs.status() != "")' | field 'str(r["result"]["content"][0]["text"] == "True")')"
+check "run_code: loops in one script" "3" "$(code 'n = 0
+for i in range(3):
+    n += 1
+print(n)' | text)"
+check "run_code: players() returns an int or None" "int-or-None" \
+  "$(code 'p = gs.players()
+print("int-or-None" if p is None or isinstance(p, int) else p)' | text)"
+code 'gs.auto_update(False)' > /dev/null
+check "run_code: auto_update(False) switches it off" 1 "$(grep -c '^AUTO_UPDATE=off' /etc/gameserver-autoupdate.conf)"
+code 'gs.auto_update(True)' > /dev/null
+check "run_code: auto_update(True) switches it on" 1 "$(grep -c '^AUTO_UPDATE=on' /etc/gameserver-autoupdate.conf)"
+code 'gs.restart()' > /dev/null
+check "run_code: restart runs docker compose down + up" 1 "$(grep -c 'compose up -d' /var/log/fake-docker.log)"
+
+check "run_code: no imports (sandboxed)" "True" "$(code 'import os' | field 'str(r["result"]["isError"])')"
+check "run_code: no open() or os access" "True" "$(code 'open("/etc/passwd")' | field 'str(r["result"]["isError"])')"
+check "run_code: script error is a tool error" "True" "$(code 'x = 1/0' | field 'str(r["result"]["isError"])')"
+check "run_code: after an error the server still works" "3" "$(code 'print(1+2)' | text)"
+check "run_code: bad type is a tool error" "True" "$(call run_code '{"code":42}' | field 'str(r["result"]["isError"])')"
+check "run_code: wrong argument type raises a clear error" 1 "$(code 'gs.server_log(lines=0)' | text | grep -c 'lines must be a whole number')"
+check "run_code: passwords never appear" 0 "$(code 'print(gs.status()); print(gs.server_log()); print(gs.check())' | text | grep -c 'secret11\|secret22\|secret33')"
+check "unknown tool: protocol error -32602" -32602 "$(call nope '{}' | field 'r["error"]["code"]')"
 check "parse error answered, server keeps running" "-32700 2025-06-18" \
   "$(rpc 'not json' "$INIT" | field 'str(r["error"]["code"]) if "error" in r else r["result"]["protocolVersion"]' | tr '\n' ' ' | sed 's/ $//')"
 
@@ -55,6 +74,6 @@ check "bash -lc 'gameserver-mcp serve': only JSON on stdout" 1 "$(printf '%s\n' 
 check "gameserver-mcp setup: Claude Code + JSON instructions" "1 1" \
   "$(gameserver-mcp setup | grep -c 'claude mcp add') $(gameserver-mcp setup | grep -c '"command": "ssh"')"
 gameserver-mcp test > /tmp/t.log 2>&1
-check "gameserver-mcp test" "0 1" "$? $(grep -c '13 tools' /tmp/t.log)"
+check "gameserver-mcp test" "0 1" "$? $(grep -c 'gameserver-mcp OK' /tmp/t.log)"
 check "generated.sha256 covers mcp-server.py" 1 "$(grep -c mcp-server.py /var/lib/gameserver/generated.sha256)"
 done_tests
