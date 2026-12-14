@@ -17,7 +17,7 @@ jobs:
       - name: shellcheck
         run: shellcheck -S warning install.sh lib/*.sh games/*/install-server-commands.sh
       - name: Python
-        run: python3 -m py_compile lib/gsquery.py tools/build-commands.py
+        run: python3 -m py_compile lib/gsquery.py lib/mcp-server.py tools/build-commands.py
       - name: docker compose config
         run: |
           for f in games/*/docker-compose.yml mcp/docker-compose.yml; do

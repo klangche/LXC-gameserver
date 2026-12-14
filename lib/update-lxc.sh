@@ -600,7 +600,7 @@ ul_app_files() {
 gs_cmd_list() {
   echo gameserver-start gameserver-stop gameserver-restart gameserver-status gameserver-serverlog gameserver-logs \
     gameserver-update gameserver-versions gameserver-backup gameserver-password gameserver-passwords gameserver-auto-update \
-    gameserver-update-lxc gameserver-check gameserver-help lxc-gameserver-help
+    gameserver-update-lxc gameserver-check gameserver-mcp gameserver-help lxc-gameserver-help
 }
 
 # Namn från äldre versioner: kommer med i backupen och tas bort/återställs vid en återställning
@@ -693,6 +693,12 @@ ul_verify() {
       OK=1
     fi
   done
+  F=/usr/local/lib/gameserver/mcp-server.py
+  if ! python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$F" 2>/dev/null
+  then
+    echo "  FAIL $F missing or has a syntax error"
+    OK=1
+  fi
   for N in $(gs_cmd_list)
   do
     [ -x "/usr/local/bin/$N" ] || { echo "  FAIL command $N missing"; OK=1; }

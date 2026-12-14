@@ -6,7 +6,7 @@
 #
 # Installerar samma serverkommandon på varje spel-LXC (se docs/commands.md). Alla heter
 # gameserver-<kommando>: status, serverlog, start, stop, restart, update, versions, backup,
-# password, logs, auto-update, update-lxc, check, help. Äldre namn utan prefix tas bort.
+# password, logs, auto-update, update-lxc, check, mcp, help. Äldre namn utan prefix tas bort.
 #
 # Sätter INTE upp någon spelserver och rör aldrig speldata, passwords.env eller .env.
 # Kan köras om: befintliga inställningar behålls, nya nycklar läggs till.
@@ -113,6 +113,11 @@ cat > "$LIB_DIR/gsquery.py" <<'GS_EOF_PY'
 GS_EOF_PY
 chmod +x "$LIB_DIR/gsquery.py"
 
+cat > "$LIB_DIR/mcp-server.py" <<'GS_EOF_MCP'
+#@INLINE lib/mcp-server.py
+GS_EOF_MCP
+chmod +x "$LIB_DIR/mcp-server.py"
+
 cat > "$LIB_DIR/shell-init.sh" <<'GS_EOF_INIT'
 #@INLINE lib/shell-init.sh
 GS_EOF_INIT
@@ -170,6 +175,7 @@ mk gameserver-password 'gs_secrets "Did you save? Now run: gameserver-restart"'
 mk gameserver-passwords 'gs_secrets "Did you save? Now run: gameserver-restart"'
 mk gameserver-auto-update 'gs_autoupdate "$@"'
 mk gameserver-check 'gs_check "$@"'
+mk gameserver-mcp 'gs_mcp "$@"'
 mk gameserver-help 'gs_help "$@"'
 mk lxc-gameserver-help 'gs_help "$@"'
 printf '#!/bin/bash\nexec bash %s/update-lxc.sh "$@"\n' "$LIB_DIR" > "$BIN/.gameserver-update-lxc.new"
@@ -339,7 +345,7 @@ cat > /etc/profile.d/zz-gameserver.sh <<INITEOF
 INITEOF
 
 # Kontrollsummor för de genererade filerna (gameserver-update-lxc ser då om någon ändrats för hand)
-sha256sum "$LIB_DIR/common.sh" "$LIB_DIR/gsquery.py" "$LIB_DIR/shell-init.sh" "$LIB_DIR/update-lxc.sh" \
+sha256sum "$LIB_DIR/common.sh" "$LIB_DIR/gsquery.py" "$LIB_DIR/mcp-server.py" "$LIB_DIR/shell-init.sh" "$LIB_DIR/update-lxc.sh" \
   /etc/systemd/system/gameserver-autoupdate.service /etc/systemd/system/gameserver-autoupdate.timer \
   /etc/profile.d/zz-gameserver.sh > "$STATE_DIR/generated.sha256"
 
@@ -353,3 +359,4 @@ fi
 
 echo
 echo "Klart. Öppna ett nytt skal (skriv: bash) eller kör: gameserver-help. Kontroll: gameserver-check"
+echo "AI assistant (MCP): run gameserver-mcp to see how to connect Claude or another client."

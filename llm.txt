@@ -34,7 +34,7 @@ Also add the game to the table in the root README.md.
   PASSWORDS and passwords.env. They are asked on first launch (empty = random) and editable later with `gameserver-password` (nano).
 - Passwords are limited to A-Z a-z 0-9 _ . @ - (min 5 chars) so they are safe in env files.
 - Prefer a maintained Docker image; verify env var names against its documentation.
-- Command changes go into lib/ (common.sh, update-lxc.sh, shell-init.sh, installer.sh), then run tools/build-commands.py.
+- Command changes go into lib/ (common.sh, update-lxc.sh, shell-init.sh, mcp-server.py, installer.sh), then run tools/build-commands.py.
   Commands are files in /usr/local/bin named gameserver-<command>, never aliases or shell functions. Interactive-only output belongs in
   lib/shell-init.sh. Update docs/commands.md and the GS_COMMANDS list in lib/common.sh together.
 - Native (systemd+steamcmd) is supported by the commands via MODE=native, but Docker is the default.

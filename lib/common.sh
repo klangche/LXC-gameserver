@@ -36,6 +36,7 @@ gs_logs()      { gs_dispatch logs; }
 gs_backup()    { gs_dispatch backup; }
 gs_versions()  { gs_dispatch versions; }
 gs_update()    { gs_dispatch update; }
+gs_logtail()   { gs_dispatch taillog "${1:-100}"; }
 
 gs_secrets() {
   nano "$SECRETS_PATH"
@@ -97,6 +98,16 @@ gs_docker_serverlog() {
 
 gs_docker_logs() {
   cd "$DIR" && docker compose logs -f --tail 100
+}
+
+# Sista N raderna av serverloggen, utan att följa (gameserver-mcp)
+gs_docker_taillog() {
+  if [ -n "$GAME_LOG" ]
+  then
+    docker exec "$CONTAINER" tail -n "$1" "$GAME_LOG"
+  else
+    cd "$DIR" && docker compose logs --no-color --tail "$1"
+  fi
 }
 
 gs_docker_backup() {
@@ -681,6 +692,7 @@ GS_COMMANDS=(
   "gameserver-auto-update|[on|off|status|log]|automatic game updates; no argument = asks 3 questions|gameserver-auto-update status"
   "gameserver-update-lxc|[--dry-run|--force|--rollback [DIR]|--help]|update these commands from the Git repository, data is kept|gameserver-update-lxc --dry-run"
   "gameserver-check||check for command conflicts and startup-file problems|gameserver-check"
+  "gameserver-mcp|[setup|serve|test]|MCP server for AI assistants (Claude, ...); no argument = how to connect|gameserver-mcp"
   "gameserver-help|[--full]|this list; --full adds arguments and examples (also: lxc-gameserver-help)|gameserver-help --full"
 )
 
@@ -716,7 +728,113 @@ gs_help() {
     fi
   done
   echo "  Type gameserver- and press Tab to see them all."
+  echo "  AI assistant (Claude, Cursor, ...): run gameserver-mcp to see how to connect it."
   echo
+}
+
+# ---------------------------------------------------------------- MCP (AI-assistenter)
+
+GS_MCP_SERVER=/usr/local/lib/gameserver/mcp-server.py
+
+# gameserver-mcp [setup|serve|test]. Utan argument: instruktioner i en terminal, annars server
+# (så att "ssh host gameserver-mcp" också fungerar).
+gs_mcp() {
+  local A=${1:-}
+  if [ -z "$A" ]
+  then
+    if [ -t 0 ] && [ -t 1 ]
+    then
+      A=setup
+    else
+      A=serve
+    fi
+  fi
+  case "$A" in
+    serve) exec python3 "$GS_MCP_SERVER" ;;
+    setup) gs_mcp_setup ;;
+    test) gs_mcp_test ;;
+    -h | --help | help) echo "Usage: gameserver-mcp [setup|serve|test]   (no argument in a terminal = setup)" ;;
+    *) echo "Usage: gameserver-mcp [setup|serve|test]"; return 1 ;;
+  esac
+}
+
+gs_mcp_ip() {
+  local IP
+  IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+  echo "${IP:-<lxc-ip>}"
+}
+
+# Instruktioner för att lägga till MCP-servern i en AI-klient
+gs_mcp_setup() {
+  local IP NAME
+  IP=$(gs_mcp_ip)
+  NAME=$(hostname 2>/dev/null)
+  case "$NAME" in gameserver-*) ;; *) NAME=gameserver-$GAME ;; esac
+  echo
+  echo "=== Connect an AI assistant to this game server (MCP) ==="
+  echo "The assistant starts 'gameserver-mcp serve' over SSH and gets tools for status, players,"
+  echo "server log, start/stop/restart, backup, update, auto-update and update-lxc."
+  echo "Passwords are never sent. Access = SSH access to this LXC (no open port)."
+  echo
+  echo "1) On the computer with the AI client, allow SSH key login to this LXC (once):"
+  echo "     ssh-copy-id root@$IP"
+  echo "   Test (must print JSON, no password prompt):"
+  echo "     ssh -T root@$IP gameserver-mcp test"
+  if ! systemctl is-active --quiet ssh 2>/dev/null && ! systemctl is-active --quiet sshd 2>/dev/null
+  then
+    echo "   Note: no SSH server is running here. Start one with:"
+    echo "     apt-get install -y openssh-server && systemctl enable --now ssh"
+  fi
+  echo
+  echo "2) Claude Code:"
+  echo "     claude mcp add $NAME -- ssh -T root@$IP gameserver-mcp serve"
+  echo
+  echo "3) Claude Desktop, Cursor, VS Code and others (JSON config, e.g. claude_desktop_config.json):"
+  cat <<JSONEOF
+     {
+       "mcpServers": {
+         "$NAME": {
+           "command": "ssh",
+           "args": ["-T", "root@$IP", "gameserver-mcp", "serve"]
+         }
+       }
+     }
+JSONEOF
+  echo
+  echo "   Without SSH into the LXC, go through the Proxmox host instead (CTID = this container's ID):"
+  echo "     ssh -T root@<proxmox-ip> pct exec <CTID> -- gameserver-mcp serve"
+  if [ -f /opt/mcp/docker-compose.yml ]
+  then
+    echo
+    echo "Also running: the optional filesystem MCP container (no authentication, LAN only):"
+    echo "     http://$IP:8000/mcp   (streamable HTTP, files in /opt)"
+  fi
+  echo
+  echo "Show this again: gameserver-mcp    Self-test: gameserver-mcp test"
+  echo
+}
+
+# Startar servern lokalt: initialize, tools/list och ett run_code-anrop (status)
+gs_mcp_test() {
+  local OUT
+  OUT=$(printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"gameserver-mcp-test","version":"1"}}}' \
+    '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+    '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_code","arguments":{"code":"print(gs.players())"}}}' \
+    | python3 "$GS_MCP_SERVER" 2>/dev/null)
+  if [ "$(echo "$OUT" | grep -c '"result"')" = 3 ]
+  then
+    echo "$OUT" | python3 -c 'import json,sys
+r=[json.loads(l) for l in sys.stdin]
+print("gameserver-mcp OK: %s %s, protocol %s, %d tools" % (r[0]["result"]["serverInfo"]["name"], r[0]["result"]["serverInfo"]["version"], r[0]["result"]["protocolVersion"], len(r[1]["result"]["tools"])))
+print("tools: " + ", ".join(t["name"] for t in r[1]["result"]["tools"]))
+print("run_code: " + r[2]["result"]["content"][0]["text"])'
+    return 0
+  fi
+  echo "gameserver-mcp test FAILED:"
+  echo "$OUT"
+  return 1
 }
 
 # gameserver-check: hittar alias/funktioner som skuggar kommandona, gamla startrader och

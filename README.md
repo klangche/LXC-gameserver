@@ -25,8 +25,11 @@ What happens:
    - The in-game server name is the LXC name.
 4. **Passwords**: every password the game has is asked (empty = random). Change them later with `gameserver-password` (opens all of them in nano), then run `gameserver-restart`.
 5. **Install**: the game server and the `gameserver-*` commands are installed in the LXC and started.
+6. **AI assistant**: the installer ends by showing how to connect Claude (or another MCP client) to the server. See [AI assistants (MCP)](#ai-assistants-mcp).
 
-Optional variables: `var_game` (skip the question), `var_cpu`, `var_ram`, `var_disk` (override the game's defaults), `var_os`, `var_ctid`, `var_servername`, `var_version`, and any other variable the community-scripts helper accepts.
+**Already have game LXCs?** Run the same line again. It lists the `gameserver-*` LXCs on the host and asks: install a new server, or update an existing one. Updating never touches game data, `passwords.env`, `.env` or settings: it takes a Proxmox snapshot first (if the storage supports it), shows a preview, and only then runs `gameserver-update-lxc` (verified backup, automatic rollback). It works for every version that has `/etc/gameserver.conf`; older hand-made LXCs are left alone and pointed to [docs/migrate-existing-lxc.md](docs/migrate-existing-lxc.md). A new server can never reuse the name of an existing LXC.
+
+Optional variables: `var_action` (`new` or `update`), `var_update_ctid` (the LXC to update), `var_snapshot` (`yes`/`no`), `var_game` (skip the question), `var_cpu`, `var_ram`, `var_disk` (override the game's defaults), `var_os`, `var_ctid`, `var_servername`, `var_version`, and any other variable the community-scripts helper accepts.
 
 ## Commands in the LXC
 
@@ -42,6 +45,7 @@ Typing `bash`, opening a terminal or logging in shows the list once (`gameserver
 | `gameserver-auto-update [on\|off\|status\|log]` | automatic game updates (see below) |
 | `gameserver-update-lxc [--dry-run]` | update these commands from this repository; game data is kept |
 | `gameserver-check` | find command conflicts and startup-file problems |
+| `gameserver-mcp [setup\|serve\|test]` | MCP server for AI assistants; no argument = how to connect one |
 | `gameserver-help [--full]` | the list (also `lxc-gameserver-help`) |
 
 ## Auto-update
@@ -62,9 +66,39 @@ Also: `gameserver-auto-update on`, `off`, `status` and `log` (log file: `/var/lo
 
 `gameserver-update-lxc` updates the commands and `docker-compose.yml` of an installed LXC from this repository. It refuses unexpected branches and remotes, stops on local changes, backs up and verifies first, and keeps all game data, `passwords.env`, `.env` and settings. It restarts only when the compose file changed, and rolls back by itself if something fails. Start with `gameserver-update-lxc --dry-run`. Details, exit codes and rollback: [docs/update-lxc.md](docs/update-lxc.md). LXCs set up before it existed: [docs/migrate-existing-lxc.md](docs/migrate-existing-lxc.md).
 
-## Optional MCP server
+## AI assistants (MCP)
 
-The installer asks whether to add an MCP server container (`var_mcp=yes|no` to skip the question). It runs next to the game in the LXC ([mcp/docker-compose.yml](mcp/docker-compose.yml)) and exposes the filesystem tools for `/opt` (game compose files, passwords, configs) over streamable HTTP at `http://<lxc-ip>:8000/mcp`. Point opencode or a similar client on the same network at it for troubleshooting and changes. There is **no authentication**: keep it on a trusted LAN and never forward port 8000.
+Every LXC has `gameserver-mcp`, an [MCP](https://modelcontextprotocol.io) server that lets Claude or another AI assistant manage the game server (status, players, log, start/stop/restart, backup, update, auto-update, LXC update). It uses **code mode** (the approach of [Cloudflare's Code Mode](https://blog.cloudflare.com/code-mode-mcp/)): the server offers only two tools, `search_api` and `run_code`. The assistant looks up the functions of a small typed API `gs` and writes one short script that calls them, so a whole task costs one or two calls and very few tokens. Scripts run sandboxed: only `gs` is reachable, with no imports, files or shell. Passwords are never read.
+
+The assistant starts it over SSH, so there is no open port and access is your SSH key. Type `gameserver-mcp` in the LXC (it also appears in the login menu and at the end of the install) for the exact lines with your IP:
+
+```bash
+ssh-copy-id root@<lxc-ip>                                   # once, from the computer with the AI client
+claude mcp add gameserver-valheim-friends -- ssh -T root@<lxc-ip> gameserver-mcp serve   # Claude Code
+```
+
+Claude Desktop, Cursor, VS Code and other clients (JSON config):
+
+```json
+{ "mcpServers": { "gameserver-valheim-friends": { "command": "ssh", "args": ["-T", "root@<lxc-ip>", "gameserver-mcp", "serve"] } } }
+```
+
+No SSH in the LXC? Use the Proxmox host instead: `ssh -T root@<proxmox-ip> pct exec <CTID> -- gameserver-mcp serve`. Check it with `gameserver-mcp test`. It speaks MCP 2026-07-28 and the older 2024-11-05 to 2025-11-25 handshake, and needs only Python 3 (already installed).
+
+Example script an assistant might run:
+
+```python
+print(gs.status())
+if gs.players() == 0:
+    gs.update()
+    print("updated")
+else:
+    print("players online, update postponed")
+```
+
+### Optional filesystem MCP container
+
+The installer also asks whether to add a separate filesystem MCP container (`var_mcp=yes|no` to skip the question). It runs next to the game in the LXC ([mcp/docker-compose.yml](mcp/docker-compose.yml)) and exposes raw file access to `/opt` (game compose files, passwords, configs) over streamable HTTP at `http://<lxc-ip>:8000/mcp`. There is **no authentication**: keep it on a trusted LAN and never forward port 8000. For managing the server, `gameserver-mcp` above is the safer choice.
 
 ## Games
 
@@ -90,12 +124,12 @@ games/<game>/
   install-server-commands.sh   GENERATED: installs the commands inside the LXC
   README.md                    game info
 lib/                           shared source of the commands (common.sh, update-lxc.sh, shell-init.sh,
-                               gsquery.py, installer.sh = template of install-server-commands.sh)
+                               gsquery.py, mcp-server.py, installer.sh = template of install-server-commands.sh)
 tools/build-commands.py        generates games/*/install-server-commands.sh from lib/ + profile.conf
 tools/lxc-inspect.sh           read-only inventory of an LXC (before a migration)
-tests/                         sandboxed tests: install.sh on a fake Proxmox, shell startup, update-lxc (tests/run.sh)
+tests/                         sandboxed tests: install.sh (new + update) on a fake Proxmox, MCP, shell startup, update-lxc (tests/run.sh)
 docs/                          commands, update-lxc, migrating an existing LXC
-mcp/docker-compose.yml         optional MCP server
+mcp/docker-compose.yml         optional filesystem MCP container
 server-names.txt               random server-name candidates
 ```
 
