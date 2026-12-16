@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "profile": "all",
+  "philosophies": [
+    "engineering",
+    "work",
+    "personal",
+    "writing",
+    "research"
+  ],
+  "language": "en",
+  "workflow": {
+    "development_branch": "dev",
+    "release_branch": "main",
+    "require_independent_review": true
+  }
+}
