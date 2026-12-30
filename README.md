@@ -58,6 +58,8 @@ Type `gameserver-auto-update` in the LXC shell. It shows the current settings an
 
 Defaults on a new server: auto-update **ON**, update even if players are online **OFF**, update after **10** minutes with no players online. Re-running the install keeps your own settings.
 
+To install with auto-update **off**, put `var_autoupdate=no` in front of the same Proxmox host line: `var_autoupdate=no bash -c "$(curl -fsSL ...)"`. Turn it on later with `gameserver-auto-update on`.
+
 When auto-update is on, a systemd timer (`gameserver-autoupdate.timer`) runs every minute. Every 30 minutes (`CHECK_EVERY` in `/etc/gameserver-autoupdate.conf`) it looks for a newer Docker image, a newer Steam build or a newer Minecraft release. When one is found it runs `gameserver-update` (backup first), right away or once the server has been empty for the chosen number of minutes. The player count comes from a Steam server query (A2S) on the game's query port, or from `rcon-cli list` for Minecraft. Servers you stopped yourself are left alone.
 
 Also: `gameserver-auto-update on`, `off`, `status` and `log` (log file: `/var/log/gameserver-autoupdate.log`).

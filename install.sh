@@ -6,7 +6,7 @@
 # The helper is run exactly as community-scripts publishes it; nothing it installs is changed.
 # Run it again on a host that already has game LXCs to update one of them instead: its data,
 # passwords and settings are kept (snapshot first, then gameserver-update-lxc with backup + rollback).
-# Optional: var_action (new/update), var_update_ctid, var_snapshot (yes/no), var_mcp (yes/no, default no), var_game, var_cpu, var_ram, var_disk, var_os, var_ctid, var_servername, var_version, GS_RAW
+# Optional: var_action (new/update), var_update_ctid, var_snapshot (yes/no), var_mcp (yes/no, default no), var_autoupdate (yes/no, default yes: updates the game when no one is playing), var_game, var_cpu, var_ram, var_disk, var_os, var_ctid, var_servername, var_version, GS_RAW
 set -euo pipefail
 
 GS_RAW="${GS_RAW:-https://raw.githubusercontent.com/klangche/LXC-gameserver/main}"
@@ -257,6 +257,9 @@ WORLD="${SLUG:-$GAME}"
 printf 'SERVER_NAME=%s\nWORLD_NAME=%s\n' "$HOSTNAME_CT" "$WORLD" | pct exec "$CTID" -- tee "$DIR/.env" > /dev/null
 
 pct exec "$CTID" -- bash "$DIR/install-server-commands.sh" "$GAME" --record-deployed
+# Auto-update is on by default (updates only when no one is playing). var_autoupdate=no turns it off.
+AUTOUPDATE="${var_autoupdate:-yes}"
+case "$AUTOUPDATE" in n | N | no | NO | 0 | false | off) pct exec "$CTID" -- gameserver-auto-update off > /dev/null ;; esac
 pct exec "$CTID" -- bash -c ". /usr/local/lib/gameserver/common.sh && gs_start"
 
 if [ "$MCP" = "yes" ]
