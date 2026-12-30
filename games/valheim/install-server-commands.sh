@@ -459,6 +459,26 @@ print(os.path.normpath(os.path.join(os.path.dirname(rel), sd)))
 ' "$DATA_DIR/$SAVE_CONFIG" "$SAVE_KEY" "$SAVE_CONFIG" "${SAVE_DEFAULT:-}"
 }
 
+# Tar-filen i backups/ ska öppnas utan fel innan något annat tas bort
+gs_backup_verified() {
+  tar -tzf "$1" > /dev/null 2>&1
+}
+
+# Behåller de 3 nyaste savegame-<stamp>.tar.gz i mappen $1 och tar bort resten.
+# Rör bara filer med exakt det namnmönstret. Körs först efter en verifierad backup.
+gs_keep_newest_backups() {
+  local KEEP=3 N i
+  local -a F=()
+  shopt -s nullglob
+  F=("$1"/savegame-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9].tar.gz)
+  shopt -u nullglob
+  N=${#F[@]}
+  for (( i = 0; i < N - KEEP; i++ ))
+  do
+    rm -f -- "${F[i]}"
+  done
+}
+
 gs_docker_backup() {
   cd "$DIR" || exit 1
   mkdir -p backups
@@ -476,12 +496,16 @@ gs_docker_backup() {
     fi
     SUBS=("$SAVE_REL" "$SAVE_CONFIG")
     tar -czf "$OUT" -C "$DATA_DIR" "${SUBS[@]}" 2>/dev/null || { echo "Backup failed"; return 1; }
+    gs_backup_verified "$OUT" || { echo "Backup failed: $OUT did not verify. Nothing removed."; return 1; }
+    gs_keep_newest_backups backups
     echo "Backup saved: $DIR/$OUT"
     return 0
   fi
   read -ra SUBS <<< "$SAVE_SUB"
   if tar -czf "$OUT" -C "$DATA_DIR" "${SUBS[@]}" 2>/dev/null || tar -czf "$OUT" "$DATA_DIR"
   then
+    gs_backup_verified "$OUT" || { echo "Backup failed: $OUT did not verify. Nothing removed."; return 1; }
+    gs_keep_newest_backups backups
     echo "Backup saved: $DIR/$OUT"
   else
     echo "Backup failed"
@@ -639,8 +663,9 @@ gs_native_backup() {
   local STAMP OUT
   STAMP=$(date +%Y%m%d-%H%M%S)
   OUT="$DIR/backups/savegame-$STAMP.tar.gz"
-  if tar -czf "$OUT" -C "$(dirname "$SAVE_PATH")" "$(basename "$SAVE_PATH")"
+  if tar -czf "$OUT" -C "$(dirname "$SAVE_PATH")" "$(basename "$SAVE_PATH")" && gs_backup_verified "$OUT"
   then
+    gs_keep_newest_backups "$DIR/backups"
     echo "Backup saved: $OUT"
   else
     echo "Backup failed"
