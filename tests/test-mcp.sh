@@ -56,7 +56,7 @@ check "run_code: auto_update(False) switches it off" 1 "$(grep -c '^AUTO_UPDATE=
 code 'gs.auto_update(True)' > /dev/null
 check "run_code: auto_update(True) switches it on" 1 "$(grep -c '^AUTO_UPDATE=on' /etc/gameserver-autoupdate.conf)"
 code 'gs.restart()' > /dev/null
-check "run_code: restart runs docker compose down + up" 1 "$(grep -c 'compose up -d' /var/log/fake-docker.log)"
+check "run_code: restart runs docker compose down + up" 1 "$(grep 'compose up -d' /var/log/fake-docker.log | grep -vc 'cwd=/opt/portainer-agent')"
 
 check "run_code: no imports (sandboxed)" "True" "$(code 'import os' | field 'str(r["result"]["isError"])')"
 check "run_code: no open() or os access" "True" "$(code 'open("/etc/passwd")' | field 'str(r["result"]["isError"])')"
