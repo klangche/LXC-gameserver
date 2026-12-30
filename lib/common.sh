@@ -146,10 +146,18 @@ print("The game config file still has another value for %s. The server reads thi
 gs_pw_apply() {
   if [ "${MODE:-docker}" = docker ]
   then
-    (cd "$DIR" && docker compose up -d --force-recreate) && echo "Container recreated with the new values."
-  else
-    gs_restart
+    # setsid: if the SSH session drops, the recreate still finishes (no half-stopped server).
+    setsid -w bash -c 'cd "$1" && docker compose up -d --force-recreate' _ "$DIR" > /tmp/gs-apply.log 2>&1
+    local RC=$?
+    if [ "$RC" = 0 ] && docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null | grep -q true
+    then
+      echo "Container recreated and running with the new values."
+      return 0
+    fi
+    echo "The container is NOT running after the recreate (log: /tmp/gs-apply.log). Start it with: gameserver-start"
+    return 1
   fi
+  gs_restart
 }
 
 # Kontroll: har containern det nya värdet? Jämförs med hash, så värdet visas inte.

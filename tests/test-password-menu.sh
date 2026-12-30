@@ -71,6 +71,23 @@ check "backup made" "1" "$([ -n "$BOUT_TAR" ] && echo 1 || echo 0)"
 check "backup holds the savegame and the server config" "1 1 0" \
   "$(tar -tzf "$BOUT_TAR" | grep -c '^savegame/world.dat$') $(tar -tzf "$BOUT_TAR" | grep -c '^server/enshrouded_server.json$') $(tar -tzf "$BOUT_TAR" | grep -c 'enshrouded_server.exe')"
 rm -rf "$BDIR"
+# Applying a change: one recreate call; a failed or unfinished recreate is reported, not hidden
+FB=$(mktemp -d /tmp/pw-fakedocker.XXXXXX)
+cat > "$FB/docker" <<'FAKE'
+#!/bin/bash
+echo "$*" >> "$FB_LOG"
+if [ "$1" = compose ]; then exit ${FB_RC:-0}; fi
+if [ "$1" = inspect ]; then echo ${FB_RUN:-true}; fi
+FAKE
+chmod +x "$FB/docker"
+FB_LOG="$FB/calls"; export FB_LOG
+OUT=$(PATH="$FB:$PATH" FB_LOG="$FB_LOG" DIR="$FB" CONTAINER=enshrouded SECRETS_PATH="$SECRETS" bash -c '. /usr/local/lib/gameserver/common.sh; DIR='"$FB"'; CONTAINER=enshrouded; gs_pw_apply' 2>&1)
+check "apply: one recreate call" "1" "$(grep -c 'compose up -d --force-recreate' "$FB_LOG")"
+check "apply: reports running" "1" "$(echo "$OUT" | grep -c 'recreated and running')"
+OUT=$(PATH="$FB:$PATH" FB_LOG="$FB_LOG" FB_RC=1 FB_RUN=false DIR="$FB" CONTAINER=enshrouded SECRETS_PATH="$SECRETS" bash -c '. /usr/local/lib/gameserver/common.sh; DIR='"$FB"'; CONTAINER=enshrouded; gs_pw_apply' 2>&1)
+check "apply failure: reported as NOT running" "1" "$(echo "$OUT" | grep -c 'NOT running')"
+rm -rf "$FB"
+
 rm -rf "$GDIR"
 
 rm -f "$SECRETS" "$SECRETS".bak-* "$SECRETS".tmp
