@@ -29,7 +29,10 @@ gs_au_udp_players 2456,2457,2458
 check "third run, no packets: idle (0)" "0" "$UDP_P"
 set_pkts 9
 gs_au_udp_players 2456,2457,2458
-check "packets since last check: busy (1)" "1" "$UDP_P"
+check "a few stray packets (4): still empty (0)" "0" "$UDP_P"
+set_pkts 70
+gs_au_udp_players 2456,2457,2458
+check "sustained traffic (61 in a minute): busy (1)" "1" "$UDP_P"
 gs_au_udp_players 2456,2457,2458
 check "no packets again: idle (0)" "0" "$UDP_P"
 set_pkts 2

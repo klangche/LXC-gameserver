@@ -760,6 +760,10 @@ AU_STATE_DIR=/var/lib/gameserver
 AU_STATE="$AU_STATE_DIR/auto-update.state"
 AU_LOG=/var/log/gameserver-autoupdate.log
 AU_QUERY=/usr/local/lib/gameserver/gsquery.py
+# Paket per minut till spelets UDP-portar som räknas som "någon är inne" (för PLAYER_QUERY=udp:).
+# Valt lågt med marginal: image-skriptet i lloesche/valheim-server-docker räknar som upptaget över
+# IDLE_DATAGRAM_MAX_COUNT=30 datagram på IDLE_DATAGRAM_WINDOW=3 s (= 600/min). 10/min tål några stray-paket.
+AU_UDP_BUSY=10
 
 gs_au_load() {
   AUTO_UPDATE=on
@@ -830,8 +834,9 @@ gs_au_players() {
 
 # PLAYER_QUERY=udp:PORT[,PORT] (servrar som inte är publika, t.ex. Valheim med SERVER_PUBLIC=false,
 # svarar inte på A2S). Räknar UDP-paket till portarna i iptables raw-tabellen mellan två kollar.
-# Sätter UDP_P till 0 (inga paket sedan förra kollen), 1 (paket) eller tomt (går inte att avgöra,
-# t.ex. första kollen, ingen iptables eller en omstart som nollställt räknaren). Tomt väntar alltid.
+# Sätter UDP_P till 0 (högst AU_UDP_BUSY paket sedan förra kollen: tomt eller några stray-paket),
+# 1 (fler: någon är inne) eller tomt (går inte att avgöra, t.ex. första kollen, ingen iptables
+# eller en omstart som nollställt räknaren). Tomt väntar alltid.
 gs_au_udp_players() {
   local PORTS="$1" CUR
   UDP_P=
@@ -849,7 +854,7 @@ gs_au_udp_players() {
     PKTS_LAST=$CUR
     return 0
   fi
-  if [ "$CUR" = "$PKTS_LAST" ]
+  if [ $((CUR - PKTS_LAST)) -le "$AU_UDP_BUSY" ]
   then
     UDP_P=0
   else
