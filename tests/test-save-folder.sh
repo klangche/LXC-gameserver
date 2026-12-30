@@ -43,5 +43,28 @@ check "prune: 3 newest savegame backups kept, the two oldest removed" "3 0 0" \
   "$(ls "$T"/backups/savegame-*.tar.gz | wc -l) $(ls "$T"/backups/savegame-20200101-* 2>/dev/null | wc -l) $(ls "$T"/backups/savegame-20200102-* 2>/dev/null | wc -l)"
 check "prune: a file that is not a savegame backup is kept" 1 "$([ -e "$T/backups/by-hand.tar.gz" ] && echo 1 || echo 0)"
 
+# Fewer than 3 backups: nothing is removed
+T2=$(mktemp -d /tmp/save-prune-few.XXXXXX)
+mkdir -p "$T2/game/server/savegame" "$T2/backups"
+printf '{"saveDirectory":"./savegame","userGroups":[]}' > "$T2/game/server/enshrouded_server.json"
+echo world > "$T2/game/server/savegame/world0.ksd"
+echo old > "$T2/backups/savegame-20200101-000000.tar.gz"
+echo old > "$T2/backups/savegame-20200102-000000.tar.gz"
+bash -c ". /usr/local/lib/gameserver/common.sh; DATA_DIR=game; SAVE_SUB=; SAVE_CONFIG=server/enshrouded_server.json; SAVE_KEY=saveDirectory; DIR=$T2; gs_docker_backup" > /dev/null 2>&1
+check "fewer than 3: both old backups kept, new one added" "3 1 1" \
+  "$(ls "$T2"/backups/savegame-*.tar.gz | wc -l) $(ls "$T2"/backups/savegame-20200101-* 2>/dev/null | wc -l) $(ls "$T2"/backups/savegame-20200102-* 2>/dev/null | wc -l)"
+rm -rf "$T2"
+
+# New backup does not verify: nothing is removed, the failure is said out loud
+T3=$(mktemp -d /tmp/save-prune-bad.XXXXXX)
+mkdir -p "$T3/game/server/savegame" "$T3/backups"
+printf '{"saveDirectory":"./savegame","userGroups":[]}' > "$T3/game/server/enshrouded_server.json"
+echo world > "$T3/game/server/savegame/world0.ksd"
+for s in 20200101-000000 20200102-000000 20200103-000000 20200104-000000; do echo old > "$T3/backups/savegame-$s.tar.gz"; done
+OUT3=$(bash -c ". /usr/local/lib/gameserver/common.sh; gs_backup_verified() { return 1; }; DATA_DIR=game; SAVE_SUB=; SAVE_CONFIG=server/enshrouded_server.json; SAVE_KEY=saveDirectory; DIR=$T3; gs_docker_backup; echo rc=\$?" 2>&1)
+check "new backup does not verify: all 4 old kept, failure reported" "1 4 1" \
+  "$(echo "$OUT3" | grep -c 'did not verify') $(ls "$T3"/backups/savegame-2020* | wc -l) $(echo "$OUT3" | grep -c 'rc=1')"
+rm -rf "$T3"
+
 rm -rf "$T"
 done_tests
