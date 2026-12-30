@@ -523,7 +523,12 @@ ul_backup() {
     DATA_DIR=$(. "$CONF"; echo "$DATA_DIR")
     # shellcheck disable=SC1090
     SAVE_SUB=$(. "$CONF"; echo "$SAVE_SUB")
-    DATA=("$DATA_DIR/$SAVE_SUB")
+    local -a SUBS=()
+    read -ra SUBS <<< "$SAVE_SUB"
+    for SUB in "${SUBS[@]}"
+    do
+      DATA+=("$DATA_DIR/$SUB")
+    done
   else
     while IFS= read -r D
     do

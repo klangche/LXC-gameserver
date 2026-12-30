@@ -51,14 +51,26 @@ check "minimum length enforced" "1" "$(echo "$RES" | grep -c 'at least 5 charact
 # Every game profile describes its fields (also checked in CI by tools/check-profiles.py)
 check "shell banner lists the field names" "1" "$(printf 'exit\n' | bash -i 2>/dev/null | grep -c 'show or change: Admin, Friend, Guest')"
 
-# The game's own config file (Enshrouded: userGroups in enshrouded_server.json), compared by hash
+# The game's own config file (Enshrouded: userGroups in game/server/enshrouded_server.json), compared by hash
 GDIR=$(mktemp -d /tmp/pw-game.XXXXXX)
-mkdir -p "$GDIR/game"
-printf '{"userGroups":[{"name":"Admin","password":"NewSecret999"},{"name":"Friend","password":"other"}]}' > "$GDIR/game/enshrouded_server.json"
+mkdir -p "$GDIR/game/server"
+printf '{"userGroups":[{"name":"Admin","password":"NewSecret999"},{"name":"Friend","password":"other"}]}' > "$GDIR/game/server/enshrouded_server.json"
 check "config file: same value reported OK" "OK: the game config file has the new value for Admin." \
-  "$(SECRETS_PATH="$SECRETS" DIR="$GDIR" PASSWORD_CONFIG=game/enshrouded_server.json bash -c '. /usr/local/lib/gameserver/common.sh; PASSWORD_CONFIG=game/enshrouded_server.json; DIR='"$GDIR"'; gs_pw_verify_file SERVER_ROLE_0_PASSWORD Admin')"
-RES=$(SECRETS_PATH="$SECRETS" bash -c '. /usr/local/lib/gameserver/common.sh; PASSWORD_CONFIG=game/enshrouded_server.json; DIR='"$GDIR"'; gs_pw_verify_file SERVER_ROLE_1_PASSWORD Friend' 2>&1)
+  "$(SECRETS_PATH="$SECRETS" DIR="$GDIR" PASSWORD_CONFIG=game/server/enshrouded_server.json bash -c '. /usr/local/lib/gameserver/common.sh; PASSWORD_CONFIG=game/server/enshrouded_server.json; DIR='"$GDIR"'; gs_pw_verify_file SERVER_ROLE_0_PASSWORD Admin')"
+RES=$(SECRETS_PATH="$SECRETS" bash -c '. /usr/local/lib/gameserver/common.sh; PASSWORD_CONFIG=game/server/enshrouded_server.json; DIR='"$GDIR"'; gs_pw_verify_file SERVER_ROLE_1_PASSWORD Friend' 2>&1)
 check "config file: other value reported, value not printed" "1 0" "$(echo "$RES" | grep -c 'still has another value') $(echo "$RES" | grep -c 'a#b\|NewSecret\|"other"')"
+# Backup takes the savegame and the server config (Enshrouded profile: SAVE_SUB lists both)
+BDIR=$(mktemp -d /tmp/pw-backup.XXXXXX)
+mkdir -p "$BDIR/game/savegame" "$BDIR/game/server"
+echo world > "$BDIR/game/savegame/world.dat"
+printf '{"userGroups":[]}' > "$BDIR/game/server/enshrouded_server.json"
+echo binary > "$BDIR/game/server/enshrouded_server.exe"
+BOUT=$(SECRETS_PATH="$SECRETS" bash -c '. /usr/local/lib/gameserver/common.sh; DIR='"$BDIR"'; DATA_DIR=game; SAVE_SUB="savegame server/enshrouded_server.json"; gs_docker_backup' 2>&1)
+BOUT_TAR=$(ls "$BDIR"/backups/savegame-*.tar.gz 2>/dev/null | head -1)
+check "backup made" "1" "$([ -n "$BOUT_TAR" ] && echo 1 || echo 0)"
+check "backup holds the savegame and the server config" "1 1 0" \
+  "$(tar -tzf "$BOUT_TAR" | grep -c 'game/savegame/world.dat') $(tar -tzf "$BOUT_TAR" | grep -c 'game/server/enshrouded_server.json') $(tar -tzf "$BOUT_TAR" | grep -c 'enshrouded_server.exe')"
+rm -rf "$BDIR"
 rm -rf "$GDIR"
 
 rm -f "$SECRETS" "$SECRETS".bak-* "$SECRETS".tmp

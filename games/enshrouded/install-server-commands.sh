@@ -50,7 +50,7 @@ DIR=/opt/enshrouded
 CONTAINER=enshrouded
 GAME_LOG=
 DATA_DIR=game
-SAVE_SUB=savegame
+SAVE_SUB="savegame server/enshrouded_server.json"
 SECRETS_FILE=passwords.env
 APP_ID=
 INSTALL_DIR=/opt/enshrouded
@@ -58,7 +58,7 @@ PLAYER_QUERY=a2s:15637
 CHECK_APP_ID=2278520
 VERSION_CHECK=
 PASSWORD_FIELDS="Admin|SERVER_ROLE_0_PASSWORD,Friend|SERVER_ROLE_1_PASSWORD,Guest|SERVER_ROLE_2_PASSWORD,Visitor|SERVER_ROLE_3_PASSWORD"
-PASSWORD_CONFIG="game/enshrouded_server.json"
+PASSWORD_CONFIG="game/server/enshrouded_server.json"
 PASSWORD_SOURCE="https://enshrouded.zendesk.com/hc/en-us/articles/19191581489309-Server-Roles-Configuration"
 # Official page: roles Admin, Friend, Guest, Visitor each with own password in enshrouded_server.json. Whether SERVER_ROLE_*_PASSWORD env overrides an existing file is NOT verified
 CONFEOF
@@ -268,12 +268,22 @@ print("The game config file still has another value for %s. The server reads thi
 ' "$NAME" "$DIR/$PASSWORD_CONFIG"
 }
 
+# Efter ändring i passwords.env: skapa om containern (en omstart läser inte env-filen igen).
+gs_pw_apply() {
+  if [ "${MODE:-docker}" = docker ]
+  then
+    (cd "$DIR" && docker compose up -d --force-recreate) && echo "Container recreated with the new values."
+  else
+    gs_restart
+  fi
+}
+
 # Kontroll: har containern det nya värdet? Jämförs med hash, så värdet visas inte.
 gs_pw_verify() {
   local KEY=$1 NAME=${2:-} WANT GOT RC=0
-  WANT=$(gs_pw_value "$KEY" | sha256sum | cut -d' ' -f1)
-  GOT=$(docker exec "$CONTAINER" printenv "$KEY" 2>/dev/null | sha256sum | cut -d' ' -f1)
-  if [ -z "$GOT" ] || [ "$GOT" = "$(printf '' | sha256sum | cut -d' ' -f1)" ]
+  WANT=$(printf '%s' "$(gs_pw_value "$KEY")" | sha256sum | cut -d' ' -f1)
+  GOT=$(printf '%s' "$(docker exec "$CONTAINER" printenv "$KEY" 2>/dev/null)" | sha256sum | cut -d' ' -f1)
+  if [ -z "$GOT" ] || [ "$GOT" = "$(printf '' | sha256sum | cut -d' ' -f1)" ] || [ "$GOT" = "$(printf '\n' | sha256sum | cut -d' ' -f1)" ]
   then
     echo "Could not read the running container (is it running? try: gameserver-status)."; return 1
   fi
@@ -321,8 +331,8 @@ gs_password() {
       "" | q | Q) return 0 ;;
       e | E)
         nano "$SECRETS_PATH"
-        read -r -p "Restart the server now so it uses the new values? [y/N] " C || return 0
-        case "$C" in y | Y | yes) gs_restart ;; *) echo "Not restarted. Run: gameserver-restart" ;; esac
+        read -r -p "Recreate the server now so it uses the new values? [y/N] " C || return 0
+        case "$C" in y | Y | yes) gs_pw_apply ;; *) echo "Not applied. Run: gameserver-restart" ;; esac
         return 0 ;;
       s | S)
         [ -t 1 ] || { echo "Showing values needs a terminal."; return 1; }
@@ -340,10 +350,10 @@ gs_password() {
           I=$((C-1))
           if gs_pw_change "${KEYS[$I]}" "${NAMES[$I]}"
           then
-            read -r -p "Restart the server now so it uses the new value? [y/N] " C || return 0
+            read -r -p "Recreate the server now so it uses the new value? [y/N] " C || return 0
             case "$C" in
-              y | Y | yes) gs_restart && gs_pw_verify "${KEYS[$I]}" "${NAMES[$I]}" ;;
-              *) echo "Not restarted. Run: gameserver-restart" ;;
+              y | Y | yes) gs_pw_apply && gs_pw_verify "${KEYS[$I]}" "${NAMES[$I]}" ;;
+              *) echo "Not applied. Run: gameserver-restart" ;;
             esac
           fi
           return 0
@@ -426,7 +436,9 @@ gs_docker_backup() {
   local STAMP OUT
   STAMP=$(date +%Y%m%d-%H%M%S)
   OUT="backups/savegame-$STAMP.tar.gz"
-  if tar -czf "$OUT" -C "$DATA_DIR" "$SAVE_SUB" 2>/dev/null || tar -czf "$OUT" "$DATA_DIR"
+  local -a SUBS=()
+  read -ra SUBS <<< "$SAVE_SUB"
+  if tar -czf "$OUT" -C "$DATA_DIR" "${SUBS[@]}" 2>/dev/null || tar -czf "$OUT" "$DATA_DIR"
   then
     echo "Backup saved: $DIR/$OUT"
   else
@@ -2438,7 +2450,12 @@ ul_backup() {
     DATA_DIR=$(. "$CONF"; echo "$DATA_DIR")
     # shellcheck disable=SC1090
     SAVE_SUB=$(. "$CONF"; echo "$SAVE_SUB")
-    DATA=("$DATA_DIR/$SAVE_SUB")
+    local -a SUBS=()
+    read -ra SUBS <<< "$SAVE_SUB"
+    for SUB in "${SUBS[@]}"
+    do
+      DATA+=("$DATA_DIR/$SUB")
+    done
   else
     while IFS= read -r D
     do

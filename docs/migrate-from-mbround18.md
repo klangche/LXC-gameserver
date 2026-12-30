@@ -67,7 +67,7 @@ Proxmox backup until then.
 ## Enshrouded roles and server name
 
 - The server name follows `SERVER_NAME` in `.env` at every start. The image writes it into
-  `enshrouded_server.json`, so a restart with a different `.env` changes the name.
+  `game/server/enshrouded_server.json` (on the host under `/opt/enshrouded`), so a restart with a different `.env` changes the name.
 - The image writes roles from `SERVER_ROLE_<n>_*` variables. Roles that are not in the environment
   keep what the JSON file already has. Set all roles in the environment (0 to 3 in the repo
   profile, Visitor is role 3) so that a fresh install gets them too.
