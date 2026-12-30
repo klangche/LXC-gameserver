@@ -444,7 +444,8 @@ gs_au_players() {
 gs_au_running() {
   if [ "$MODE" = docker ]
   then
-    [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" = true ]
+    # timeout: a hung docker daemon must not hang the auto-update timer
+    [ "$(timeout 15 docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" = true ]
   else
     systemctl is-active --quiet "$SERVICE"
   fi

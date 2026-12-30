@@ -1,0 +1,65 @@
+# Moving a game server from an older Docker image to the repository image
+
+Some servers were set up with other Docker images before this repository existed. This guide
+describes how such a server was moved to the repository image without losing the world, using
+Valheim as the example. The same order applies to other games. Test it on a copy first.
+
+## What differs between the images
+
+- The image, the volumes (where saves and game files sit), and the names of the environment
+  variables differ. Example: an older Valheim image used `NAME`, `WORLD`, `PASSWORD` and `PUBLIC`,
+  and the repository image uses `SERVER_NAME`, `WORLD_NAME`, `SERVER_PASS` and `SERVER_PUBLIC`.
+- The world lives in the folder `worlds_local/<world>/`. The repository profile expects that same
+  name under `/config`. The world folder format is the newer one: one folder per world with chunk
+  files and a `_main.<save>.ok` marker. Older `.db` files next to it are not the active save.
+- Old command stubs such as `/usr/local/bin/update` can hide the commands of the Proxmox VE
+  community-scripts helper. See `gameserver-check`.
+
+## Order that keeps peak disk use low
+
+Root disks in LXC containers are often small (14 GB in our test). Do not keep the old game
+files, the old image and the new game download on disk at the same time.
+
+1. **Save and stop.** Use `docker stop -t 240 <container>`, not `docker compose stop` with a short
+   grace period. Confirm that a new `_main.<save>.ok` is written. A stop that is killed after the
+   grace period writes nothing.
+2. **Copy the world** into the new layout and verify the file count and the marker file.
+3. **Remove what can be downloaded again**: old game files, the old image, and unused Docker data
+   (`docker image prune -a`). Keep the world copy and the configuration.
+4. **Move other large data** out of the container, such as old automatic backups, to another
+   machine, and verify the copies with checksums before deleting them.
+5. **Start the new image.** Sample disk usage while it downloads.
+
+In our test this order kept the peak at about 47 % of a 14 GB disk, against 98 % for a download
+started with the old files still in place. That download also failed with "No space left on
+device" and had to be restarted.
+
+## Old shell lines that break scp and rsync
+
+Older installations sometimes added lines like `valheim-help` and `alias help="valheim-help"` to
+`/root/.bashrc`. They print a command list whenever a shell starts, including non-interactive
+`ssh host command` calls. Then `scp` fails with "Received message too long", and `rsync` fails
+with "multiplex buffer overflow". The repository installer removes lines of this exact form and
+keeps a backup as `/root/.bashrc.before-gameserver-<time>`.
+
+## Checks after the move
+
+- The log shows the expected world and save number. The world must be the newest save, not a new
+  world with the same name.
+- The server accepts connections.
+- `gameserver-status`, `gameserver-versions`, `gameserver-mcp test` answer.
+- `update` may be the community-scripts helper, and `gameserver-update` updates the game. Check
+  with `command -v update` and `command -v gameserver-update`.
+- The old files are kept with a `.<old-name>-old` suffix until the new server has run cleanly.
+
+## Rolling back
+
+Keep the old compose file and the old environment file under a suffix such as `-old`. Stop the
+new container with `docker stop -t 240`, copy the newest save back to the old layout, and start
+the old compose file again. The old game files must download again, so allow time and disk space.
+A Proxmox backup taken before the move is the complete restore point.
+
+## Timeouts
+
+Commands that call `docker inspect` in a loop, such as the auto-update timer, use `timeout` so
+that a hung Docker daemon cannot hang the timer.
