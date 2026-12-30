@@ -563,7 +563,8 @@ gs_au_players() {
 gs_au_running() {
   if [ "$MODE" = docker ]
   then
-    [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" = true ]
+    # timeout: a hung docker daemon must not hang the auto-update timer
+    [ "$(timeout 15 docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" = true ]
   else
     systemctl is-active --quiet "$SERVICE"
   fi
@@ -2466,6 +2467,16 @@ do
     echo "  Varning: $F är inte ett av våra kommandon; lämnas orört."
   fi
 done
+
+# Gamla rader i /root/.bashrc från äldre installationer skrev ut en kommandolista vid varje
+# inloggning, även vid "ssh host kommando". Det bryter scp och rsync. Raderna tas bort, med backup.
+if [ -f /root/.bashrc ] && grep -qE '^(alias help="[a-z]+-help"|[a-z]+-help)$' /root/.bashrc
+then
+  BRK=/root/.bashrc.before-gameserver-$STAMP
+  cp -a /root/.bashrc "$BRK"
+  sed -i -E '/^(alias help="[a-z]+-help"|[a-z]+-help)$/d' /root/.bashrc
+  echo "  tog bort gamla kommandolistan från /root/.bashrc (backup: $BRK)"
+fi
 
 # Standard: auto-update på, uppdatera bara när servern har varit tom i 10 minuter.
 # En befintlig inställning behålls.

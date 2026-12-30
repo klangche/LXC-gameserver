@@ -204,6 +204,16 @@ do
   fi
 done
 
+# Gamla rader i /root/.bashrc från äldre installationer skrev ut en kommandolista vid varje
+# inloggning, även vid "ssh host kommando". Det bryter scp och rsync. Raderna tas bort, med backup.
+if [ -f /root/.bashrc ] && grep -qE '^(alias help="[a-z]+-help"|[a-z]+-help)$' /root/.bashrc
+then
+  BRK=/root/.bashrc.before-gameserver-$STAMP
+  cp -a /root/.bashrc "$BRK"
+  sed -i -E '/^(alias help="[a-z]+-help"|[a-z]+-help)$/d' /root/.bashrc
+  echo "  tog bort gamla kommandolistan från /root/.bashrc (backup: $BRK)"
+fi
+
 # Standard: auto-update på, uppdatera bara när servern har varit tom i 10 minuter.
 # En befintlig inställning behålls.
 if [ ! -f /etc/gameserver-autoupdate.conf ]
