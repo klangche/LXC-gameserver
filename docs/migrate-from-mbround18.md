@@ -42,6 +42,29 @@ Older installations sometimes added lines like `valheim-help` and `alias help="v
 with "multiplex buffer overflow". The repository installer removes lines of this exact form and
 keeps a backup as `/root/.bashrc.before-gameserver-<time>`.
 
+## Where the world is read from (check before and after the move)
+
+The game reads its world from the folder given by `saveDirectory` in its active config, relative to
+the server folder. Do not assume `game/savegame`.
+
+- Enshrouded: the server folder is `/opt/enshrouded/game/server`, the config is
+  `game/server/enshrouded_server.json`, and the world is `game/server/savegame` (the image default
+  `./savegame`, set with `SERVER_SAVE_DIR`). The backup takes `saveDirectory` from that config and
+  uses the image default when the config has none. It refuses to back up when no world is found.
+- Valheim: `/config/worlds_local`. Minecraft: `/data/$LEVEL` (default `world`).
+
+Compare the world on the old and the new server, at the place the game reads, with the same
+command. The checksum and the size must match:
+
+```
+cd <folder the game reads>    # e.g. /opt/enshrouded/game/server
+find savegame -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum
+du -sb savegame
+```
+
+Do this before the move (old server, stopped) and after it (new server, stopped). If the numbers
+differ, do not start the new server; keep the old files and check the path first.
+
 ## Checks after the move
 
 - The log shows the expected world and save number. The world must be the newest save, not a new

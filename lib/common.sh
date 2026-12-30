@@ -315,9 +315,13 @@ except Exception as e:
     sys.stderr.write("cannot read %s (%s)\n" % (rel, type(e).__name__)); sys.exit(2)
 sd = data.get(key) if isinstance(data, dict) else None
 if not isinstance(sd, str) or not sd:
-    sys.stderr.write("%s has no %s\n" % (rel, key)); sys.exit(2)
+    # Not in the config: the image default (SAVE_DEFAULT), said out loud
+    sd = sys.argv[4] if len(sys.argv) > 4 else ""
+    if not sd:
+        sys.stderr.write("%s has no %s\n" % (rel, key)); sys.exit(2)
+    sys.stderr.write("note: %s has no %s; using the image default %s\n" % (rel, key, sd))
 print(os.path.normpath(os.path.join(os.path.dirname(rel), sd)))
-' "$DATA_DIR/$SAVE_CONFIG" "$SAVE_KEY" "$SAVE_CONFIG"
+' "$DATA_DIR/$SAVE_CONFIG" "$SAVE_KEY" "$SAVE_CONFIG" "${SAVE_DEFAULT:-}"
 }
 
 gs_docker_backup() {

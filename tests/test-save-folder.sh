@@ -30,5 +30,10 @@ printf '{"userGroups":[]}' > "$T/game/server/enshrouded_server.json"
 OUT=$(bash -c ". /usr/local/lib/gameserver/common.sh; DATA_DIR=game; SAVE_SUB=; SAVE_CONFIG=server/enshrouded_server.json; SAVE_KEY=saveDirectory; DIR=$T; gs_docker_backup" 2>&1)
 check "no saveDirectory: refused, nothing saved" "1 0" "$(echo "$OUT" | grep -c 'has no saveDirectory') $(ls "$T"/backups/savegame-*.tar.gz 2>/dev/null | wc -l)"
 
+# Config without saveDirectory and the image default set: uses ./savegame and says so
+mkdir -p "$T/game/server/savegame"; echo world > "$T/game/server/savegame/world0.ksd"
+OUT=$(bash -c ". /usr/local/lib/gameserver/common.sh; DATA_DIR=game; SAVE_SUB=; SAVE_CONFIG=server/enshrouded_server.json; SAVE_KEY=saveDirectory; SAVE_DEFAULT=./savegame; DIR=$T; gs_docker_backup" 2>&1)
+check "image default used and said out loud" "1 1" "$(echo "$OUT" | grep -c 'using the image default ./savegame') $(ls "$T"/backups/savegame-*.tar.gz 2>/dev/null | wc -l)"
+
 rm -rf "$T"
 done_tests
