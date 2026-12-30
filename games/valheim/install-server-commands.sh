@@ -311,8 +311,8 @@ gs_password() {
     echo "=== Passwords for ${TITLE:-$GAME} (values are never shown, except with 's' in a terminal) ==="
     for I in "${!KEYS[@]}"
     do
-      local STATE=empty
-      grep -qE "^${KEYS[$I]}=.+" "$SECRETS_PATH" && STATE=set
+      local STATE="empty"
+      grep -qE "^${KEYS[$I]}=.+" "$SECRETS_PATH" && STATE="set"
       printf '  %s) %-18s %-26s %s\n' "$((I+1))" "${NAMES[$I]}" "${KEYS[$I]}" "$STATE"
     done
     echo "  s) show one value on this screen     e) open the whole file in nano     q) quit"

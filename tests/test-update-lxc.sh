@@ -15,7 +15,8 @@ check "dry run made no backup" 0 "$(ls /var/backups/gameserver 2>/dev/null | wc 
 check "bootstrap --force" 0 "$(bash /opt/lxc-gameserver/lib/update-lxc.sh --force --yes > /tmp/u.log 2>&1; echo $?)"
 check "local compose version kept as .local-*" 1 "$(grep -l SERVER_SLOTS=8 /opt/enshrouded/docker-compose.yml.local-* | wc -l)"
 BK=$(cat /var/lib/gameserver/last-update-backup)
-sha256sum /etc/gameserver-autoupdate.conf /etc/gameserver.conf > /tmp/settings.md5
+sha256sum /etc/gameserver-autoupdate.conf > /tmp/settings.md5
+cp /etc/gameserver.conf /tmp/settings-conf.before
 check "backup checksums verify" 0 "$(cd "$BK" && sha256sum --quiet -c SHA256SUMS; echo $?)"
 check "backup holds the savegame" 1 "$(tar -tzf "$BK/gamedata.tar.gz" | grep -c '^game/savegame/3ad85aea$')"
 check "backup keeps the symlink" 1 "$(tar -tvzf "$BK/gamedata.tar.gz" | grep -c 'latest -> 3ad85aea')"
@@ -97,6 +98,8 @@ check "--rollback" 0 "$(U --rollback)"
 check "--rollback restored the compose from the last backup" "$(tar -xOzf "$LAST_BK/config.tar.gz" opt/enshrouded/docker-compose.yml | md5sum)" "$(md5sum < /opt/enshrouded/docker-compose.yml)"
 
 check "settings files unchanged by later updates" 0 "$(sha256sum --quiet -c /tmp/settings.md5 > /dev/null 2>&1; echo $?)"
+# New keys may be added to gameserver.conf by an update (e.g. PASSWORD_FIELDS); no existing line may change or go
+check "gameserver.conf: every old line kept" 0 "$(comm -23 <(sort /tmp/settings-conf.before) <(sort /etc/gameserver.conf) | wc -l)"
 data_snapshot > /tmp/data.after
 check "game data, secrets, settings identical after everything" "" "$(diff /tmp/data.before /tmp/data.after)"
 done_tests
