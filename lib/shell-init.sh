@@ -27,6 +27,7 @@ gs_banner() {
   echo "    Status:   gameserver-status   gameserver-serverlog   gameserver-versions"
   echo "    Control:  gameserver-start    gameserver-stop        gameserver-restart"
   echo "    Data:     gameserver-backup   gameserver-update      gameserver-password"
+  echo "    AI:       gameserver-mcp      (connect Claude or another AI, 3 steps)"
   if [ -f /usr/bin/update ] && grep -qi 'community-scripts' /usr/bin/update 2>/dev/null
   then
     echo "    Helper:   update              (Proxmox community-scripts)"

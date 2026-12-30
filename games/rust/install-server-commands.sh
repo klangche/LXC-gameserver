@@ -896,47 +896,32 @@ gs_mcp_setup() {
   NAME=$(hostname 2>/dev/null)
   case "$NAME" in gameserver-*) ;; *) NAME=gameserver-$GAME ;; esac
   echo
-  echo "=== Connect an AI assistant to this game server (MCP) ==="
-  echo "The assistant starts 'gameserver-mcp serve' over SSH and gets tools for status, players,"
-  echo "server log, start/stop/restart, backup, update, auto-update and update-lxc."
-  echo "Passwords are never sent. Access = SSH access to this LXC (no open port)."
+  echo "=== Connect an AI assistant to this server (MCP), 3 steps ==="
+  echo "The assistant starts 'gameserver-mcp serve' over SSH. No open port. Passwords are never sent."
+  echo "Replace PASTE_THE_LINE_HERE in step 2 with the line from step 1."
   echo
-  echo "1) On the computer with the AI client, allow SSH key login to this LXC (once):"
-  echo "     ssh-copy-id root@$IP"
-  echo "   Test (must print JSON, no password prompt):"
-  echo "     ssh -T root@$IP gameserver-mcp test"
+  echo "STEP 1 - in Terminal on your computer: make a key and print it"
+  echo "     ssh-keygen -t ed25519 -f ~/.ssh/gameserver -N \"\""
+  echo "     cat ~/.ssh/gameserver.pub"
+  echo
+  echo "STEP 2 - in the Proxmox web console for this container (not SSH; no password needed):"
+  echo "     mkdir -p /root/.ssh && chmod 700 /root/.ssh"
+  echo "     echo 'PASTE_THE_LINE_HERE' >> /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys"
   if ! systemctl is-active --quiet ssh 2>/dev/null && ! systemctl is-active --quiet sshd 2>/dev/null
   then
-    echo "   Note: no SSH server is running here. Start one with:"
+    echo "     No SSH server runs here yet. Start one in the same console:"
     echo "     apt-get install -y openssh-server && systemctl enable --now ssh"
   fi
   echo
-  echo "2) Claude Code:"
-  echo "     claude mcp add $NAME -- ssh -T root@$IP gameserver-mcp serve"
-  echo
-  echo "3) Claude Desktop, Cursor, VS Code and others (JSON config, e.g. claude_desktop_config.json):"
-  cat <<JSONEOF
-     {
-       "mcpServers": {
-         "$NAME": {
-           "command": "ssh",
-           "args": ["-T", "root@$IP", "gameserver-mcp", "serve"]
-         }
-       }
-     }
-JSONEOF
-  echo
-  echo "   Without SSH into the LXC, go through the Proxmox host instead (CTID = this container's ID):"
-  echo "     ssh -T root@<proxmox-ip> pct exec <CTID> -- gameserver-mcp serve"
+  echo "STEP 3 - in Terminal on your computer: add it to your AI client, then test"
+  echo "     Claude Code:  claude mcp add $NAME -- ssh -i ~/.ssh/gameserver -o IdentitiesOnly=yes -T root@$IP gameserver-mcp serve"
+  echo "     Other clients (JSON): command \"ssh\", args [\"-i\", \"~/.ssh/gameserver\", \"-T\", \"root@$IP\", \"gameserver-mcp\", \"serve\"]"
+  echo "     Test (prints JSON, no password):  ssh -i ~/.ssh/gameserver -T root@$IP gameserver-mcp test"
   if [ -f /opt/mcp/docker-compose.yml ]
   then
     echo
-    echo "Also running: the optional filesystem MCP container (no authentication, LAN only):"
-    echo "     http://$IP:8000/mcp   (streamable HTTP, files in /opt)"
+    echo "Also running: the optional filesystem MCP container (no authentication, LAN only): http://$IP:8000/mcp"
   fi
-  echo
-  echo "Show this again: gameserver-mcp    Self-test: gameserver-mcp test"
-  echo
 }
 
 # Startar servern lokalt: initialize, tools/list och ett run_code-anrop (status)
@@ -1565,6 +1550,7 @@ gs_banner() {
   echo "    Status:   gameserver-status   gameserver-serverlog   gameserver-versions"
   echo "    Control:  gameserver-start    gameserver-stop        gameserver-restart"
   echo "    Data:     gameserver-backup   gameserver-update      gameserver-password"
+  echo "    AI:       gameserver-mcp      (connect Claude or another AI, 3 steps)"
   if [ -f /usr/bin/update ] && grep -qi 'community-scripts' /usr/bin/update 2>/dev/null
   then
     echo "    Helper:   update              (Proxmox community-scripts)"

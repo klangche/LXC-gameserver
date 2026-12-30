@@ -83,6 +83,12 @@ Claude Desktop, Cursor, VS Code and other clients (JSON config):
 { "mcpServers": { "gameserver-valheim-friends": { "command": "ssh", "args": ["-T", "root@<lxc-ip>", "gameserver-mcp", "serve"] } } }
 ```
 
+**Connect in 3 steps** (`gameserver-mcp` in a terminal in the LXC shows this with your own address filled in):
+
+1. In Terminal on your computer, make a key and print it: `ssh-keygen -t ed25519 -f ~/.ssh/gameserver -N ""`, then `cat ~/.ssh/gameserver.pub`.
+2. In the Proxmox web console for the LXC (not SSH, no password needed), paste the line from step 1: `mkdir -p /root/.ssh && chmod 700 /root/.ssh`, then `echo '<public key line>' >> /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys`. If SSH is not installed, run `apt-get install -y openssh-server && systemctl enable --now ssh` in the same console.
+3. In Terminal on your computer, add the server to your AI client and test it: `claude mcp add <name> -- ssh -i ~/.ssh/gameserver -o IdentitiesOnly=yes -T root@<lxc-ip> gameserver-mcp serve`, then `ssh -i ~/.ssh/gameserver -T root@<lxc-ip> gameserver-mcp test` (prints JSON, no password).
+
 No SSH in the LXC? Use the Proxmox host instead: `ssh -T root@<proxmox-ip> pct exec <CTID> -- gameserver-mcp serve`. Check it with `gameserver-mcp test`. It speaks MCP 2026-07-28 and the older 2024-11-05 to 2025-11-25 handshake, and needs only Python 3 (already installed).
 
 Example script an assistant might run:
