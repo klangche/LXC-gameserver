@@ -158,6 +158,12 @@ gs_update()    { gs_dispatch update; }
 gs_logtail()   { gs_dispatch taillog "${1:-100}"; }
 
 gs_secrets() {
+  if [ -f "$SECRETS_PATH" ]
+  then
+    echo "Password fields in $SECRETS_PATH (values are never shown):"
+    sed -E 's/^([A-Za-z0-9_]+)=.*/\1=<hidden>/' "$SECRETS_PATH"
+    echo
+  fi
   nano "$SECRETS_PATH"
   echo
   echo "$1"
@@ -806,7 +812,7 @@ GS_COMMANDS=(
   "gameserver-update||backup, update the game (image/files), restart|gameserver-update"
   "gameserver-versions||installed vs latest game version|gameserver-versions"
   "gameserver-backup||backup of the savegame to DIR/backups|gameserver-backup"
-  "gameserver-password||edit all passwords in nano, then run gameserver-restart (also: gameserver-passwords)|gameserver-password"
+  "gameserver-password||edit all passwords in nano (lists field names, never values), then run gameserver-restart (also: gameserver-passwords)|gameserver-password"
   "gameserver-logs||live container/system logs|gameserver-logs"
   "gameserver-auto-update|[on|off|status|log]|automatic game updates; no argument = asks 3 questions|gameserver-auto-update status"
   "gameserver-update-lxc|[--dry-run|--force|--rollback [DIR]|--help]|update these commands from the Git repository, data is kept|gameserver-update-lxc --dry-run"
@@ -890,47 +896,32 @@ gs_mcp_setup() {
   NAME=$(hostname 2>/dev/null)
   case "$NAME" in gameserver-*) ;; *) NAME=gameserver-$GAME ;; esac
   echo
-  echo "=== Connect an AI assistant to this game server (MCP) ==="
-  echo "The assistant starts 'gameserver-mcp serve' over SSH and gets tools for status, players,"
-  echo "server log, start/stop/restart, backup, update, auto-update and update-lxc."
-  echo "Passwords are never sent. Access = SSH access to this LXC (no open port)."
+  echo "=== Connect an AI assistant to this server (MCP), 3 steps ==="
+  echo "The assistant starts 'gameserver-mcp serve' over SSH. No open port. Passwords are never sent."
+  echo "Replace PASTE_THE_LINE_HERE in step 2 with the line from step 1."
   echo
-  echo "1) On the computer with the AI client, allow SSH key login to this LXC (once):"
-  echo "     ssh-copy-id root@$IP"
-  echo "   Test (must print JSON, no password prompt):"
-  echo "     ssh -T root@$IP gameserver-mcp test"
+  echo "STEP 1 - in Terminal on your computer: make a key and print it"
+  echo "     ssh-keygen -t ed25519 -f ~/.ssh/gameserver -N \"\""
+  echo "     cat ~/.ssh/gameserver.pub"
+  echo
+  echo "STEP 2 - in the Proxmox web console for this container (not SSH; no password needed):"
+  echo "     mkdir -p /root/.ssh && chmod 700 /root/.ssh"
+  echo "     echo 'PASTE_THE_LINE_HERE' >> /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys"
   if ! systemctl is-active --quiet ssh 2>/dev/null && ! systemctl is-active --quiet sshd 2>/dev/null
   then
-    echo "   Note: no SSH server is running here. Start one with:"
+    echo "     No SSH server runs here yet. Start one in the same console:"
     echo "     apt-get install -y openssh-server && systemctl enable --now ssh"
   fi
   echo
-  echo "2) Claude Code:"
-  echo "     claude mcp add $NAME -- ssh -T root@$IP gameserver-mcp serve"
-  echo
-  echo "3) Claude Desktop, Cursor, VS Code and others (JSON config, e.g. claude_desktop_config.json):"
-  cat <<JSONEOF
-     {
-       "mcpServers": {
-         "$NAME": {
-           "command": "ssh",
-           "args": ["-T", "root@$IP", "gameserver-mcp", "serve"]
-         }
-       }
-     }
-JSONEOF
-  echo
-  echo "   Without SSH into the LXC, go through the Proxmox host instead (CTID = this container's ID):"
-  echo "     ssh -T root@<proxmox-ip> pct exec <CTID> -- gameserver-mcp serve"
+  echo "STEP 3 - in Terminal on your computer: add it to your AI client, then test"
+  echo "     Claude Code:  claude mcp add $NAME -- ssh -i ~/.ssh/gameserver -o IdentitiesOnly=yes -T root@$IP gameserver-mcp serve"
+  echo "     Other clients (JSON config): {\"mcpServers\": {\"$NAME\": {\"command\": \"ssh\", \"args\": [\"-i\", \"~/.ssh/gameserver\", \"-o\", \"IdentitiesOnly=yes\", \"-T\", \"root@$IP\", \"gameserver-mcp\", \"serve\"]}}}"
+  echo "     Test (prints JSON, no password):  ssh -i ~/.ssh/gameserver -T root@$IP gameserver-mcp test"
   if [ -f /opt/mcp/docker-compose.yml ]
   then
     echo
-    echo "Also running: the optional filesystem MCP container (no authentication, LAN only):"
-    echo "     http://$IP:8000/mcp   (streamable HTTP, files in /opt)"
+    echo "Also running: the optional filesystem MCP container (no authentication, LAN only): http://$IP:8000/mcp"
   fi
-  echo
-  echo "Show this again: gameserver-mcp    Self-test: gameserver-mcp test"
-  echo
 }
 
 # Startar servern lokalt: initialize, tools/list och ett run_code-anrop (status)
@@ -994,6 +985,11 @@ gs_check() {
       echo "  OLD     /usr/local/bin/$N is a leftover from an older version (re-run gameserver-update-lxc)"
     fi
   done
+  if [ -e /usr/local/bin/update ] && ! grep -qi 'community-scripts' /usr/local/bin/update 2>/dev/null
+  then
+    BAD=1; CNT=1
+    echo "  SHADOW  /usr/local/bin/update hides the community-scripts helper's /usr/bin/update (re-run gameserver-update-lxc, or move it to a backup)"
+  fi
   for F in /usr/bin/update /usr/local/bin/update /etc/profile.d/*.sh
   do
     if [ -f "$F" ] && grep -qi 'community-scripts' "$F" 2>/dev/null
@@ -1547,10 +1543,22 @@ esac
 [ -z "${GS_NO_BANNER:-}" ] || return 0
 GS_BANNER_SHOWN=1
 
-if [ -x /usr/local/bin/gameserver-help ]
-then
-  /usr/local/bin/gameserver-help || true
-fi
+# Kort ruta: ren text, ingen nätåtkomst och ingen docker, så att den visas direkt.
+gs_banner() {
+  echo
+  echo "  Server commands (full list: gameserver-help)"
+  echo "    Status:   gameserver-status   gameserver-serverlog   gameserver-versions"
+  echo "    Control:  gameserver-start    gameserver-stop        gameserver-restart"
+  echo "    Data:     gameserver-backup   gameserver-update      gameserver-password"
+  echo "    AI:       gameserver-mcp      (connect Claude or another AI, 3 steps)"
+  if [ -f /usr/bin/update ] && grep -qi 'community-scripts' /usr/bin/update 2>/dev/null
+  then
+    echo "    Helper:   update              (Proxmox community-scripts)"
+  fi
+  echo
+}
+gs_banner
+unset -f gs_banner
 GS_EOF_INIT
 
 # update-lxc.sh skrivs till en ny fil som sedan byter plats, så att en körande gameserver-update-lxc inte påverkas
@@ -1732,7 +1740,10 @@ main() {
     echo "  $REPO_DIR is on branch '${BRANCH:-detached HEAD}', expected '$REPO_BRANCH'. Refusing to continue."
     return 2
   fi
-  if [ -n "$(git -C "$REPO_DIR" status --porcelain)" ]
+  # Fail closed: if git cannot report the status, the clone is not known to be clean.
+  local DIRTY
+  DIRTY=$(git -C "$REPO_DIR" status --porcelain) || { echo "  git cannot read the status of $REPO_DIR. Nothing was changed."; return 2; }
+  if [ -n "$DIRTY" ]
   then
     echo "  $REPO_DIR has local changes (they would be lost or mixed in):"
     git -C "$REPO_DIR" status --short | sed 's/^/    /'
@@ -2357,9 +2368,9 @@ ul_rollback() {
     case "$A" in y|Y|yes|j|J|ja) ;; *) echo "Cancelled."; return 2 ;; esac
   fi
   ul_restore "$B" || { echo "Restore failed."; return 4; }
-  local BEFORE
+  local BEFORE CLEAN
   BEFORE=$(sed -n 's/^repo_before=//p' "$B/INFO")
-  if [ -n "$BEFORE" ] && [ -d "$REPO_DIR/.git" ] && [ -z "$(git -C "$REPO_DIR" status --porcelain)" ]
+  if [ -n "$BEFORE" ] && [ -d "$REPO_DIR/.git" ] && CLEAN=$(git -C "$REPO_DIR" status --porcelain) && [ -z "$CLEAN" ]
   then
     git -C "$REPO_DIR" checkout -q -B "$REPO_BRANCH" "$BEFORE" && echo "  repository clone back at ${BEFORE:0:7}"
   fi
@@ -2444,6 +2455,13 @@ do
   then
     rm -f -- "$F"
     echo "  tog bort det gamla kommandot $N (heter nu gameserver-...)"
+  elif [ "$N" = update ] && ! grep -qi 'community-scripts' "$F"
+  then
+    # Spelets gamla update skuggar helperns /usr/bin/update. Flyttas till backup, inte raderas.
+    OLDBK=/var/backups/gameserver/legacy-commands-$STAMP
+    mkdir -p "$OLDBK" && DEST=$(mktemp "$OLDBK/update.XXXXXX") && mv -f -- "$F" "$DEST" \
+      && echo "  flyttade det gamla kommandot update till $DEST (gameserver-update gör spelets uppdatering; helperns update nås igen)" \
+      || echo "  Varning: kunde inte flytta $F; lämnas orörd."
   else
     echo "  Varning: $F är inte ett av våra kommandon; lämnas orört."
   fi

@@ -71,8 +71,8 @@ check "parse error answered, server keeps running" "-32700 2025-06-18" \
 
 # As started over SSH: a login shell must not print the command list into the JSON stream
 check "bash -lc 'gameserver-mcp serve': only JSON on stdout" 1 "$(printf '%s\n' "$INIT" | bash -lc 'gameserver-mcp serve' 2>/dev/null | wc -l)"
-check "gameserver-mcp setup: Claude Code + JSON instructions" "1 1" \
-  "$(gameserver-mcp setup | grep -c 'claude mcp add') $(gameserver-mcp setup | grep -c '"command": "ssh"')"
+check "gameserver-mcp setup: 3 steps + Claude Code line" "3 1" \
+  "$(gameserver-mcp setup | grep -c '^STEP [123] -') $(gameserver-mcp setup | grep -c 'claude mcp add')"
 gameserver-mcp test > /tmp/t.log 2>&1
 check "gameserver-mcp test" "0 1" "$? $(grep -c 'gameserver-mcp OK' /tmp/t.log)"
 check "generated.sha256 covers mcp-server.py" 1 "$(grep -c mcp-server.py /var/lib/gameserver/generated.sha256)"

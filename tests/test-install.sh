@@ -41,7 +41,7 @@ check "the helper's /usr/bin/update is unchanged after a re-install" 0 "$(md5sum
 
 # MCP: installed in every LXC, and the installer shows how to connect an AI assistant
 check "command gameserver-mcp" /usr/local/bin/gameserver-mcp "$(type -P gameserver-mcp)"
-check "install output: Claude Code line" 1 "$(echo "$OUT" | grep -c 'claude mcp add gameserver-.* -- ssh -T root@.* gameserver-mcp serve')"
+check "install output: Claude Code line" 1 "$(echo "$OUT" | grep -c 'claude mcp add gameserver-.* -- ssh -i .* -T root@.* gameserver-mcp serve')"
 check "install output: JSON config for other clients" 1 "$(echo "$OUT" | grep -c '"mcpServers"')"
 check "install output: how to update later" 1 "$(echo "$OUT" | grep -c "choose 'Update an existing one'")"
 gameserver-mcp test > /tmp/mcp-test.log 2>&1

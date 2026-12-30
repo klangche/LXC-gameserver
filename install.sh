@@ -253,6 +253,7 @@ done
   for entry in "${PASSWORDS[@]}"
   do
     key="${entry%%|*}"
+    echo "# ${entry#*|}"
     echo "$key=${PW[$key]}"
   done
 } | pct exec "$CTID" -- tee "$DIR/passwords.env" > /dev/null

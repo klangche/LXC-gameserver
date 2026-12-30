@@ -20,7 +20,19 @@ esac
 [ -z "${GS_NO_BANNER:-}" ] || return 0
 GS_BANNER_SHOWN=1
 
-if [ -x /usr/local/bin/gameserver-help ]
-then
-  /usr/local/bin/gameserver-help || true
-fi
+# Kort ruta: ren text, ingen nätåtkomst och ingen docker, så att den visas direkt.
+gs_banner() {
+  echo
+  echo "  Server commands (full list: gameserver-help)"
+  echo "    Status:   gameserver-status   gameserver-serverlog   gameserver-versions"
+  echo "    Control:  gameserver-start    gameserver-stop        gameserver-restart"
+  echo "    Data:     gameserver-backup   gameserver-update      gameserver-password"
+  echo "    AI:       gameserver-mcp      (connect Claude or another AI, 3 steps)"
+  if [ -f /usr/bin/update ] && grep -qi 'community-scripts' /usr/bin/update 2>/dev/null
+  then
+    echo "    Helper:   update              (Proxmox community-scripts)"
+  fi
+  echo
+}
+gs_banner
+unset -f gs_banner
