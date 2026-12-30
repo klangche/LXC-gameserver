@@ -392,9 +392,38 @@ gs_docker_stop() {
 
 gs_docker_restart() {
   cd "$DIR" || exit 1
-  docker compose down
-  docker compose up -d
+  docker compose down || { echo "Could not stop the server. Check: gameserver-status"; return 1; }
+  docker compose up -d || { echo "Could not start the server. Check: gameserver-serverlog"; return 1; }
+  gs_docker_running || { echo "The server did not come up. Check: gameserver-serverlog"; return 1; }
   echo "Server restarting..."
+}
+
+# Väntar (högst GS_START_WAIT sekunder, standard 60) tills containern kör. Exit 1 annars.
+gs_docker_running() {
+  local WAIT="${GS_START_WAIT:-60}" T=0 STATE
+  while :
+  do
+    STATE=$(timeout 15 docker inspect -f '{{.State.Status}}' "$CONTAINER" 2>/dev/null)
+    [ "$STATE" = running ] && return 0
+    [ "$T" -ge "$WAIT" ] && return 1
+    sleep 3
+    T=$((T + 3))
+  done
+}
+
+# Felmeddelande när uppdateringen stannar mitt i. Startar servern igen med filerna som finns på disken
+# (uppdateringen räknas inte som klar). Exit 1 alltid.
+gs_docker_update_fail() {
+  echo "UPDATE FAILED: $1"
+  echo "Starting the server again with the files on disk..."
+  (cd "$DIR" && docker compose up -d) > /dev/null 2>&1
+  if gs_docker_running
+  then
+    echo "The server is running again. The update was NOT done. Try again later."
+  else
+    echo "The server is NOT running. Check: gameserver-status, gameserver-serverlog"
+  fi
+  return 1
 }
 
 gs_docker_status() {
@@ -586,12 +615,14 @@ gs_docker_update() {
   echo "Backing up savegame..."
   gs_docker_backup || { echo "Backup failed, aborting update."; exit 1; }
   echo "Updating image..."
-  docker compose pull
-  docker compose up -d
+  # Ingen ändring på servern än: avbryt utan att starta om något
+  docker compose pull || { echo "UPDATE FAILED: image pull failed. The server was not changed."; exit 1; }
+  docker compose up -d || { gs_docker_update_fail "could not start the new container"; exit 1; }
   if [ -z "$APP_ID" ]
   then
     echo "Restarting server (the image updates the game files on start)..."
-    docker compose restart
+    docker compose restart || { gs_docker_update_fail "restart failed"; exit 1; }
+    gs_docker_running || { gs_docker_update_fail "the server is not running after the restart"; exit 1; }
     echo "Done."
     gs_docker_versions
     return 0
@@ -599,7 +630,7 @@ gs_docker_update() {
   gs_docker_find_steamcmd
   if [ -z "$SC" ]
   then
-    echo "steamcmd not found in container"
+    gs_docker_update_fail "steamcmd not found in container"
     exit 1
   fi
   echo "Updating game files..."
@@ -607,10 +638,11 @@ gs_docker_update() {
   then
     echo "Update failed, moving appmanifest aside and validating..."
     docker exec -u steam "$CONTAINER" mv -f "$M" "$M.old"
-    gs_docker_run_steam validate || { echo "Update failed again"; exit 1; }
+    gs_docker_run_steam validate || { gs_docker_update_fail "game files could not be updated"; exit 1; }
   fi
   echo "Restarting server..."
-  docker compose restart
+  docker compose restart || { gs_docker_update_fail "restart failed"; exit 1; }
+  gs_docker_running || { gs_docker_update_fail "the server is not running after the restart"; exit 1; }
   echo "Done."
   gs_docker_versions
 }
@@ -740,7 +772,11 @@ gs_native_update() {
   if [ "$WAS" = "active" ]
   then
     echo "Starting server..."
-    systemctl start "$SERVICE"
+    if ! systemctl start "$SERVICE" || ! sleep 3 || ! systemctl is-active --quiet "$SERVICE"
+    then
+      echo "UPDATE FAILED: the server did not start after the update. Check: gameserver-serverlog"
+      exit 1
+    fi
   fi
   echo "Done."
   gs_native_versions
