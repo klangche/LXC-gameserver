@@ -117,6 +117,8 @@ The installer does not add a separate filesystem MCP container unless you set `v
 | Rust | [games/rust](games/rust) | RUST_RCON_PASSWORD (RCON password) | 28015/udp, 28016/tcp, 28082/tcp |
 | Counter-Strike 2 | [games/cs2](games/cs2) | CS2_PW (server password), CS2_RCONPW (RCON password), SRCDS_TOKEN (Steam GSLT token) | 27015/tcp+udp |
 
+Disk sizes, the 80 % margin and the figures per game are in [docs/disk-sizing.md](docs/disk-sizing.md). A new game needs a row there that matches its `GAME_DISK`; `tools/check-disk.py` checks this in CI.
+
 Notes: Counter-Strike 2 needs a Steam [Game Server Login Token](https://steamcommunity.com/dev/managegameservers) (app 730). Game images are community-maintained; check their documentation if an environment variable changes. Forward the listed ports on your router.
 
 ## Folder layout
