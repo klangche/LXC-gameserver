@@ -258,6 +258,7 @@ gs_docker_start() {
 }
 
 gs_docker_stop() {
+  gs_au_forget_revive
   cd "$DIR" && docker compose down && echo "Server stopped."
 }
 
@@ -534,6 +535,7 @@ gs_native_start() {
 }
 
 gs_native_stop() {
+  gs_au_forget_revive
   systemctl stop "$SERVICE" && echo "Server stopped."
 }
 
@@ -671,6 +673,9 @@ AU_QUERY=/usr/local/lib/gameserver/gsquery.py
 # Valt lågt med marginal: image-skriptet i lloesche/valheim-server-docker räknar som upptaget över
 # IDLE_DATAGRAM_MAX_COUNT=30 datagram på IDLE_DATAGRAM_WINDOW=3 s (= 600/min). 10/min tål några stray-paket.
 AU_UDP_BUSY=10
+# Misslyckad uppdatering: nytt försök efter 60, 120 min; ge upp efter 3 försök tills en nyare version kommer
+AU_MAX_TRIES=3
+AU_RETRY_MIN=60
 
 gs_au_load() {
   AUTO_UPDATE=on
@@ -685,6 +690,12 @@ gs_au_load() {
   LAST_CHECK=0
   PENDING=
   LAST_TRY=
+  LAST_RESULT=
+  AU_FAILS=0
+  NEXT_TRY=0
+  REVIVE=0
+  REVIVE_N=0
+  NEXT_REVIVE=0
   PKTS_LAST=
   if [ -f "$AU_STATE" ]
   then
@@ -710,6 +721,12 @@ LAST_CHECK=$LAST_CHECK
 PENDING='$PENDING'
 LAST_TRY='$LAST_TRY'
 PKTS_LAST='$PKTS_LAST'
+LAST_RESULT='$LAST_RESULT'
+AU_FAILS=$AU_FAILS
+NEXT_TRY=$NEXT_TRY
+REVIVE=$REVIVE
+REVIVE_N=$REVIVE_N
+NEXT_REVIVE=$NEXT_REVIVE
 AUEOF
 }
 
@@ -841,14 +858,20 @@ gs_au_run() {
   [ "$AUTO_UPDATE" = on ] || return 0
   NOW=$(date +%s)
 
-  # En stoppad server lämnas i fred (update skulle starta den)
+  # En stoppad server lämnas i fred (update skulle starta den), utom när en misslyckad uppdatering
+  # lämnade den nedstängd (REVIVE=1). Den som stoppade den själv har REVIVE=0 (gameserver-stop).
   if ! gs_au_running
   then
     IDLE_SINCE=
     PKTS_LAST=
+    if [ "$REVIVE" = 1 ] && [ "$NOW" -ge "$NEXT_REVIVE" ]
+    then
+      gs_au_revive
+    fi
     gs_au_save_state
     return 0
   fi
+  REVIVE=0
 
   # Håll koll på hur länge servern har varit tom
   case "$PLAYER_QUERY" in
@@ -866,9 +889,9 @@ gs_au_run() {
   then
     LAST_CHECK=$NOW
     gs_au_check
-    if [ -n "$PENDING" ] && [ "$PENDING" = "$LAST_TRY" ]
+    if [ -n "$PENDING" ] && [ "$PENDING" = "$LAST_TRY" ] && { [ "$LAST_RESULT" != fail ] || [ "$AU_FAILS" -ge "$AU_MAX_TRIES" ] || [ "$NOW" -lt "$NEXT_TRY" ]; }
     then
-      # Samma uppdatering har redan körts utan att gå igenom; försök inte om och om igen
+      # Redan körd: gått igenom, eller misslyckad och väntar på nästa försök, eller ger upp (max AU_MAX_TRIES)
       PENDING=
     elif [ -n "$PENDING" ]
     then
@@ -892,17 +915,61 @@ gs_au_run() {
       gs_au_save_state
       return 0
     fi
+    [ "$PENDING" != "$LAST_TRY" ] && AU_FAILS=0
     LAST_TRY=$PENDING
     PENDING=
     gs_au_save_state
     if (gs_update) >> "$AU_LOG" 2>&1
     then
       gs_au_log "Update finished"
+      LAST_RESULT=ok
+      AU_FAILS=0
+      NEXT_TRY=0
     else
-      gs_au_log "Update FAILED, see the lines above"
+      AU_FAILS=$((AU_FAILS + 1))
+      LAST_RESULT=fail
+      if [ "$AU_FAILS" -ge "$AU_MAX_TRIES" ]
+      then
+        gs_au_log "Update FAILED $AU_FAILS times for $LAST_TRY: giving up until a newer version. Run gameserver-update by hand and read gameserver-serverlog."
+      else
+        NEXT_TRY=$((NOW + AU_RETRY_MIN * 60 * AU_FAILS))
+        gs_au_log "Update FAILED (attempt $AU_FAILS of $AU_MAX_TRIES), see the lines above. Next try after $(date -d "@$NEXT_TRY" '+%H:%M')."
+      fi
+      if ! gs_au_running
+      then
+        REVIVE=1
+        REVIVE_N=0
+        NEXT_REVIVE=$NOW
+        gs_au_log "The server is stopped after the failed update; the timer will start it again."
+      fi
     fi
     IDLE_SINCE=
   fi
+  gs_au_save_state
+}
+
+# Startar om servern efter en misslyckad uppdatering (högst AU_MAX_TRIES försök, ett i timmen)
+gs_au_revive() {
+  REVIVE_N=$((REVIVE_N + 1))
+  NEXT_REVIVE=$(( $(date +%s) + 3600 ))
+  if (gs_start) >> "$AU_LOG" 2>&1 && gs_au_running
+  then
+    gs_au_log "Server started again after the failed update."
+    REVIVE=0
+  elif [ "$REVIVE_N" -ge "$AU_MAX_TRIES" ]
+  then
+    gs_au_log "Could not start the server after the failed update ($REVIVE_N tries): giving up. Start it by hand with gameserver-start, then read gameserver-serverlog."
+    REVIVE=0
+  else
+    gs_au_log "Could not start the server (try $REVIVE_N of $AU_MAX_TRIES); next try in 60 min."
+  fi
+  gs_au_save_state
+}
+
+# Kallas av gameserver-stop: en stopp som någon gjort själv ska inte ångras av timern
+gs_au_forget_revive() {
+  gs_au_load
+  REVIVE=0
   gs_au_save_state
 }
 
