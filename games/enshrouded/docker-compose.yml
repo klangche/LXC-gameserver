@@ -15,7 +15,7 @@ services:
       - SERVER_SLOTS=16
       - GAME_PORT=15636
       - QUERY_PORT=15637
-      - SERVER_ROLE_COUNT=3
+      - SERVER_ROLE_COUNT=4
       - SERVER_ROLE_0_NAME=Admin
       - SERVER_ROLE_0_CAN_KICK_BAN=true
       - SERVER_ROLE_0_CAN_ACCESS_INVENTORIES=true
@@ -34,5 +34,11 @@ services:
       - SERVER_ROLE_2_CAN_EDIT_BASE=false
       - SERVER_ROLE_2_CAN_EXTEND_BASE=false
       - SERVER_ROLE_2_RESERVED_SLOTS=0
+      - SERVER_ROLE_3_NAME=Visitor
+      - SERVER_ROLE_3_CAN_KICK_BAN=false
+      - SERVER_ROLE_3_CAN_ACCESS_INVENTORIES=true
+      - SERVER_ROLE_3_CAN_EDIT_BASE=true
+      - SERVER_ROLE_3_CAN_EXTEND_BASE=true
+      - SERVER_ROLE_3_RESERVED_SLOTS=0
     volumes:
       - ./game:/opt/enshrouded
