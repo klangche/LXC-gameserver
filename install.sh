@@ -268,7 +268,8 @@ pct exec "$CTID" -- bash -c ". /usr/local/lib/gameserver/common.sh && gs_start"
 if [ "$MCP" = "yes" ]
 then
   pct exec "$CTID" -- mkdir -p /opt/mcp
-  curl -fsSL "$GS_RAW/mcp/docker-compose.yml" | pct exec "$CTID" -- tee /opt/mcp/docker-compose.yml > /dev/null
+  # Nya installationer: containern får spelets namn (t.ex. valheim-mcp), så den syns i Portainer
+  curl -fsSL "$GS_RAW/mcp/docker-compose.yml" | sed "s/container_name: mcp$/container_name: ${GAME}-mcp/" | pct exec "$CTID" -- tee /opt/mcp/docker-compose.yml > /dev/null
   pct exec "$CTID" -- docker compose -f /opt/mcp/docker-compose.yml up -d
 fi
 
