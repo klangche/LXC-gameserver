@@ -875,6 +875,11 @@ gs_check() {
       echo "  OLD     /usr/local/bin/$N is a leftover from an older version (re-run gameserver-update-lxc)"
     fi
   done
+  if [ -e /usr/local/bin/update ] && ! grep -qi 'community-scripts' /usr/local/bin/update 2>/dev/null
+  then
+    BAD=1; CNT=1
+    echo "  SHADOW  /usr/local/bin/update hides the community-scripts helper's /usr/bin/update (re-run gameserver-update-lxc, or move it to a backup)"
+  fi
   for F in /usr/bin/update /usr/local/bin/update /etc/profile.d/*.sh
   do
     if [ -f "$F" ] && grep -qi 'community-scripts' "$F" 2>/dev/null

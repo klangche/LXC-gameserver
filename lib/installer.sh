@@ -192,6 +192,12 @@ do
   then
     rm -f -- "$F"
     echo "  tog bort det gamla kommandot $N (heter nu gameserver-...)"
+  elif [ "$N" = update ] && ! grep -qi 'community-scripts' "$F"
+  then
+    # Spelets gamla update skuggar helperns /usr/bin/update. Flyttas till backup, inte raderas.
+    OLDBK=/var/backups/gameserver/legacy-commands-$STAMP
+    mkdir -p "$OLDBK" && mv -f -- "$F" "$OLDBK/update"
+    echo "  flyttade det gamla kommandot update till $OLDBK/update (gameserver-update gör spelets uppdatering; helperns update nås igen)"
   else
     echo "  Varning: $F är inte ett av våra kommandon; lämnas orört."
   fi
