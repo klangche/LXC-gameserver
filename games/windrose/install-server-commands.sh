@@ -57,6 +57,9 @@ INSTALL_DIR=/data
 PLAYER_QUERY=a2s:7778,7777
 CHECK_APP_ID=4129620
 VERSION_CHECK=
+PASSWORD_FIELDS="server password|SERVER_PASSWORD"
+PASSWORD_SOURCE="https://playwindrose.com/windrose-crew/dedicated-server-guide"
+# Official page: password is the Password field in ServerDescription.json (IsPasswordProtected must be true); change only with the server stopped. Whether the image writes SERVER_PASSWORD into that file is NOT verified
 CONFEOF
       ;;
     *)
@@ -170,6 +173,157 @@ gs_secrets() {
   nano "$SECRETS_PATH"
   echo
   echo "$1"
+}
+
+# ---------------------------------------------------------------- Lösenord (meny)
+# Fälten kommer från PASSWORD_FIELDS i /etc/gameserver.conf: "Namn|NYCKEL,Namn|NYCKEL".
+# Värden visas aldrig, utom när man väljer "s" i en terminal. Värden skickas aldrig som argument.
+
+gs_pw_list() {
+  local E
+  echo "${PASSWORD_FIELDS:-}" | tr ',' '\n' | while IFS= read -r E
+  do
+    [ -n "$E" ] || continue
+    printf '%s\t%s\n' "$(echo "${E%%|*}" | sed 's/^ *//;s/ *$//')" "${E#*|}"
+  done
+}
+
+# Värdet för en nyckel (citattecken runt värdet tas bort). Används för "s" och för kontrollen efter omstart.
+gs_pw_value() {
+  sed -n "s/^$1=//p" "$SECRETS_PATH" | tail -n1 | sed -E "s/^'(.*)'\$/\1/"
+}
+
+gs_pw_change() {
+  local KEY=$1 NAME=$2 NEW CHECK SN BK
+  echo
+  echo "New value for $NAME ($KEY). Nothing is shown while you type. Empty line = cancel."
+  IFS= read -rs -p "New value: " NEW || return 1
+  echo
+  [ -n "$NEW" ] || { echo "Cancelled, nothing changed."; return 1; }
+  IFS= read -rs -p "Type it again: " CHECK || return 1
+  echo
+  [ "$NEW" = "$CHECK" ] || { echo "The two values differ. Nothing changed."; return 1; }
+  case "$NEW" in *"'"*) echo "Not saved: a single quote (') is not allowed."; return 1 ;; esac
+  if [ -n "${PASSWORD_MIN:-}" ] && [ "${#NEW}" -lt "$PASSWORD_MIN" ]
+  then
+    echo "Not saved: at least $PASSWORD_MIN characters are needed."; return 1
+  fi
+  if [ "${PASSWORD_NOT_IN_NAME:-}" = 1 ]
+  then
+    SN=$(sed -n 's/^SERVER_NAME=//p' "$DIR/.env" 2>/dev/null | tail -n1 | sed -E "s/^['\"]?(.*)['\"]?\$/\1/")
+    if [ -n "$SN" ] && [[ "$SN" == *"$NEW"* ]]
+    then
+      echo "Not saved: the password may not be part of the server name."; return 1
+    fi
+  fi
+  BK="$SECRETS_PATH.bak-$(date +%Y%m%d-%H%M%S)"
+  cp -p -- "$SECRETS_PATH" "$BK" || { echo "Not saved: could not make a copy."; return 1; }
+  echo "Copy of the old file (mode 600, contains the old values): $BK"
+  # Värdet går via stdin; citattecken runt det om det innehåller specialtecken.
+  printf '%s' "$NEW" | python3 -c '
+import os, re, sys
+key, path = sys.argv[1], sys.argv[2]
+val = sys.stdin.read()
+if re.search(r"[^A-Za-z0-9._~!@%^*+,:=/-]", val):
+    val = chr(39) + val + chr(39)
+out, done = [], False
+for line in open(path).read().split("\n"):
+    if not done and line.startswith(key + "="):
+        out.append(key + "=" + val); done = True
+    else:
+        out.append(line)
+if not done:
+    out.append(key + "=" + val)
+tmp = path + ".tmp"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    f.write("\n".join(out))
+os.replace(tmp, path)
+' "$KEY" "$SECRETS_PATH" || { echo "Not saved: could not write $SECRETS_PATH (the copy is kept)."; return 1; }
+  echo "Saved $NAME."
+  return 0
+}
+
+# Kontroll: har containern det nya värdet? Jämförs med hash, så värdet visas inte.
+gs_pw_verify() {
+  local KEY=$1 WANT GOT
+  WANT=$(gs_pw_value "$KEY" | sha256sum | cut -d' ' -f1)
+  GOT=$(docker exec "$CONTAINER" printenv "$KEY" 2>/dev/null | sha256sum | cut -d' ' -f1)
+  if [ -z "$GOT" ] || [ "$GOT" = "$(printf '' | sha256sum | cut -d' ' -f1)" ]
+  then
+    echo "Could not read the running container (is it running? try: gameserver-status)."; return 1
+  fi
+  if [ "$WANT" = "$GOT" ]
+  then
+    echo "OK: the running server uses the new value."
+  else
+    echo "The running server still has the old value. Restart it with gameserver-restart and check again."
+    echo "Enshrouded keeps its own settings file in $DIR/game (enshrouded_server.json); if the new value is still not used, say so and we look at that file."
+    return 1
+  fi
+}
+
+gs_password() {
+  [ -f "$SECRETS_PATH" ] || { echo "Missing $SECRETS_PATH"; return 1; }
+  local LIST I N K C
+  local -a NAMES=() KEYS=()
+  LIST=$(gs_pw_list)
+  if [ -z "$LIST" ]
+  then
+    gs_secrets "Did you save? Now run: gameserver-restart"; return
+  fi
+  while IFS=$'\t' read -r N K
+  do
+    NAMES+=("$N"); KEYS+=("$K")
+  done <<< "$LIST"
+  while true
+  do
+    echo
+    echo "=== Passwords for ${TITLE:-$GAME} (values are never shown, except with 's' in a terminal) ==="
+    for I in "${!KEYS[@]}"
+    do
+      local STATE=empty
+      grep -qE "^${KEYS[$I]}=.+" "$SECRETS_PATH" && STATE=set
+      printf '  %s) %-18s %-26s %s\n' "$((I+1))" "${NAMES[$I]}" "${KEYS[$I]}" "$STATE"
+    done
+    echo "  s) show one value on this screen     e) open the whole file in nano     q) quit"
+    [ -t 0 ] || { echo "(not a terminal: list only)"; return 0; }
+    read -r -p "Choose: " C || return 0
+    case "$C" in
+      "" | q | Q) return 0 ;;
+      e | E)
+        nano "$SECRETS_PATH"
+        read -r -p "Restart the server now so it uses the new values? [y/N] " C || return 0
+        case "$C" in y | Y | yes) gs_restart ;; *) echo "Not restarted. Run: gameserver-restart" ;; esac
+        return 0 ;;
+      s | S)
+        [ -t 1 ] || { echo "Showing values needs a terminal."; return 1; }
+        read -r -p "Number: " C || return 0
+        if [[ "$C" =~ ^[0-9]+$ ]] && [ "$C" -ge 1 ] && [ "$C" -le "${#KEYS[@]}" ]
+        then
+          printf '%s = %s\n' "${KEYS[$((C-1))]}" "$(gs_pw_value "${KEYS[$((C-1))]}")"
+        else
+          echo "No such number."
+        fi
+        ;;
+      *)
+        if [[ "$C" =~ ^[0-9]+$ ]] && [ "$C" -ge 1 ] && [ "$C" -le "${#KEYS[@]}" ]
+        then
+          I=$((C-1))
+          if gs_pw_change "${KEYS[$I]}" "${NAMES[$I]}"
+          then
+            read -r -p "Restart the server now so it uses the new value? [y/N] " C || return 0
+            case "$C" in
+              y | Y | yes) gs_restart && gs_pw_verify "${KEYS[$I]}" ;;
+              *) echo "Not restarted. Run: gameserver-restart" ;;
+            esac
+          fi
+          return 0
+        fi
+        echo "Not a choice."
+        ;;
+    esac
+  done
 }
 
 # Plockar ut det senaste public-bygget ur steamcmds app_info_print
@@ -816,7 +970,7 @@ GS_COMMANDS=(
   "gameserver-update||backup, update the game (image/files), restart|gameserver-update"
   "gameserver-versions||installed vs latest game version|gameserver-versions"
   "gameserver-backup||backup of the savegame to DIR/backups|gameserver-backup"
-  "gameserver-password||edit all passwords in nano (lists field names, never values), then run gameserver-restart (also: gameserver-passwords)|gameserver-password"
+  "gameserver-password||menu: list password fields, set one (typed twice), show one, or open the file (also: password, passwords, gameserver-passwords)|gameserver-password"
   "gameserver-logs||live container/system logs|gameserver-logs"
   "gameserver-auto-update|[on|off|status|log]|automatic game updates; no argument = asks 3 questions|gameserver-auto-update status"
   "gameserver-update-lxc|[--dry-run|--force|--rollback [DIR]|--help]|update these commands from the Git repository, data is kept|gameserver-update-lxc --dry-run"
@@ -827,7 +981,7 @@ GS_COMMANDS=(
 )
 
 # Namn från äldre versioner (utan prefix). Installern tar bort dem om de är våra egna stubbar.
-GS_OLD_COMMANDS="start stop restart status serverlog logs update update-game versions backup password passwords lösenord auto-update update-lxc server-check server-help enshrouded-help"
+GS_OLD_COMMANDS="start stop restart status serverlog logs update update-game versions backup lösenord auto-update update-lxc server-check server-help enshrouded-help"
 
 gs_command_names() {
   local E
@@ -1701,7 +1855,15 @@ gs_banner() {
   fi
   echo "    Status:   gameserver-status   gameserver-serverlog   gameserver-versions"
   echo "    Control:  gameserver-start    gameserver-stop        gameserver-restart"
-  echo "    Data:     gameserver-backup   gameserver-update      gameserver-password"
+  echo "    Data:     gameserver-backup   gameserver-update"
+  local PWN
+  PWN=$(sed -n 's/^PASSWORD_FIELDS=//p' /etc/gameserver.conf 2>/dev/null | tail -n1 | tr -d '"' | tr ',' '\n' | sed 's/|.*//;s/^ *//;s/ *$//' | paste -sd, - | sed 's/,/, /g')
+  if [ -n "$PWN" ]
+  then
+    echo "    Passwords: password  (show or change: $PWN)"
+  else
+    echo "    Passwords: password  (show or change)"
+  fi
   echo "    AI:       gameserver-mcp      (connect Claude or another AI, 3 steps)"
   if [ -f /usr/bin/update ] && grep -qi 'community-scripts' /usr/bin/update 2>/dev/null
   then
@@ -2586,8 +2748,10 @@ mk gameserver-logs gs_logs
 mk gameserver-update gs_update
 mk gameserver-versions gs_versions
 mk gameserver-backup gs_backup
-mk gameserver-password 'gs_secrets "Did you save? Now run: gameserver-restart"'
-mk gameserver-passwords 'gs_secrets "Did you save? Now run: gameserver-restart"'
+mk gameserver-password 'gs_password "$@"'
+mk gameserver-passwords 'gs_password "$@"'
+mk password 'gs_password "$@"'
+mk passwords 'gs_password "$@"'
 mk gameserver-auto-update 'gs_autoupdate "$@"'
 mk gameserver-check 'gs_check "$@"'
 mk gameserver-mcp 'gs_mcp "$@"'
@@ -2600,7 +2764,7 @@ mv -f "$BIN/.gameserver-update-lxc.new" "$BIN/gameserver-update-lxc"
 
 # Äldre kommandonamn utan prefix (start, update, server-help, ...). /usr/local/bin/update skuggade
 # community-scripts-helperns egen /usr/bin/update. Bara våra egna stubbar tas bort; helperns filer rörs aldrig.
-for N in start stop restart status serverlog logs update update-game versions backup password passwords lösenord auto-update update-lxc server-check server-help
+for N in start stop restart status serverlog logs update update-game versions backup lösenord auto-update update-lxc server-check server-help
 do
   F="$BIN/$N"
   [ -e "$F" ] || continue

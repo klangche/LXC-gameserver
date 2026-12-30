@@ -15,7 +15,7 @@ check "bash.bashrc backup made" 1 "$(ls /etc/bash.bashrc.bak-gameserver-* | wc -
 check "enshrouded-help neutralised, .bashrc valid" "0 1" "$(bash -n /root/.bashrc; echo -n "$? "; grep -c ': # enshrouded-help removed' /root/.bashrc)"
 check "user alias 'update' left alone" 1 "$(grep -c "^alias update=" /root/.bashrc)"
 hash -r
-for N in start stop restart status serverlog logs update versions backup password passwords lösenord server-help
+for N in start stop restart status serverlog logs update versions backup lösenord server-help
 do
   check "old short command $N removed" "" "$(type -P "$N")"
 done

@@ -16,6 +16,8 @@ jobs:
         run: for f in install.sh lib/*.sh games/*/install-server-commands.sh tests/*.sh; do bash -n "$f"; done
       - name: shellcheck
         run: shellcheck -S warning install.sh lib/*.sh games/*/install-server-commands.sh
+      - name: Password fields described in every game profile
+        run: python3 tools/check-profiles.py
       - name: Python
         run: python3 -m py_compile lib/gsquery.py lib/mcp-server.py tools/build-commands.py
       - name: docker compose config
