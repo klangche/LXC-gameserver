@@ -1552,10 +1552,22 @@ esac
 [ -z "${GS_NO_BANNER:-}" ] || return 0
 GS_BANNER_SHOWN=1
 
-if [ -x /usr/local/bin/gameserver-help ]
-then
-  /usr/local/bin/gameserver-help || true
-fi
+# Kort ruta: ren text, ingen nätåtkomst och ingen docker, så att den visas direkt.
+gs_banner() {
+  echo
+  echo "  Server commands (full list: gameserver-help)"
+  echo "    gameserver-status      server status and last log lines"
+  echo "    gameserver-serverlog   live server log (Ctrl+C to quit)"
+  echo "    gameserver-backup      back up the savegame"
+  echo "    gameserver-update      update the game (backs up first)"
+  if [ -f /usr/bin/update ] && grep -qi 'community-scripts' /usr/bin/update 2>/dev/null
+  then
+    echo "    update                 update the Proxmox helper (community-scripts)"
+  fi
+  echo
+}
+gs_banner
+unset -f gs_banner
 GS_EOF_INIT
 
 # update-lxc.sh skrivs till en ny fil som sedan byter plats, så att en körande gameserver-update-lxc inte påverkas

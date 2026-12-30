@@ -44,7 +44,7 @@ as it is and never changed. `gameserver-check` mentions such files only as infor
 
 ## When the list is shown
 
-The command list (`gameserver-help`) is shown once each time an interactive bash shell starts:
+A short list of the main commands (the full list is `gameserver-help`) is shown once each time an interactive bash shell starts. On a community-scripts LXC the helper's `update` is listed too:
 
 | How the shell starts | Read by | Shown |
 |----------------------|---------|-------|
