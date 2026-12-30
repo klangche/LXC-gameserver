@@ -67,6 +67,9 @@ CONFEOF
 }
 
 # Fråga 1: vilket spel (hoppas över om servern redan har en config)
+# Ny installation (ingen config ännu): då erbjuds Portainer-agenten nedan
+FRESH=0
+[ -f "$CONF" ] || FRESH=1
 if [ ! -f "$CONF" ]
 then
   GAME="${1:-}"
@@ -818,7 +821,7 @@ GS_COMMANDS=(
   "gameserver-update-lxc|[--dry-run|--force|--rollback [DIR]|--help]|update these commands from the Git repository, data is kept|gameserver-update-lxc --dry-run"
   "gameserver-check||check for command conflicts and startup-file problems|gameserver-check"
   "gameserver-mcp|[setup|serve|test]|MCP server for AI assistants (Claude, ...); no argument = how to connect|gameserver-mcp"
-  "gameserver-portainer|[enable|status|disable]|Portainer agent on port 9001: lists this LXC's Docker containers in Portainer; no argument = status|gameserver-portainer enable"
+  "gameserver-portainer|[enable|status|disable] [--secret]|Portainer agent on port 9001: lists this LXC's Docker containers in Portainer; no argument = status; --secret adds a secret|gameserver-portainer enable"
   "gameserver-help|[--full]|this list; --full adds arguments and examples (also: lxc-gameserver-help)|gameserver-help --full"
 )
 
@@ -951,8 +954,10 @@ print("run_code: " + r[2]["result"]["content"][0]["text"])'
 # ---------------------------------------------------------------- Portainer-agent
 # Lägger till en Portainer-agent (port 9001) som en EGEN compose-fil i /opt/portainer-agent.
 # Spelets docker-compose.yml och spelcontainrarna rörs inte, så spelet startar inte om.
-# Hemligheten (AGENT_SECRET) skapas en gång i $GS_PT_DIR/.env (läsbar bara för root) och visas
-# bara när den skapas. Den finns aldrig i repot eller i välkomstrutan.
+# Utan hemlighet (standard) går agenten att lägga till direkt i Portainer. Den binds då till den
+# första Portainer-server som ansluter, så port 9001 ska bara vara nåbar i hemnätet.
+# Med "enable --secret" skapas en AGENT_SECRET i $GS_PT_DIR/.env (läsbar bara för root). Den visas
+# en gång och måste då också vara satt på Portainer-servern. Den finns aldrig i repot eller i rutan.
 
 GS_PT_DIR=/opt/portainer-agent
 GS_PT_PORT=9001
@@ -969,9 +974,11 @@ gs_pt_other_on_port() {
     | awk -F'|' -v p=":${GS_PT_PORT}->" -v me=portainer-agent 'index($2, p) && $1 != me {print $1; exit}'
 }
 
+# Skriver compose-filen. env_file bara om det finns en .env (med hemlighet)
 gs_pt_write_compose() {
   mkdir -p "$GS_PT_DIR"
-  cat > "$GS_PT_DIR/docker-compose.yml" <<'PTEOF'
+  {
+    cat <<'PTEOF'
 name: portainer-agent
 services:
   portainer-agent:
@@ -980,16 +987,24 @@ services:
     restart: unless-stopped
     ports:
       - "9001:9001"
-    env_file:
-      - .env
+PTEOF
+    if [ -f "$GS_PT_DIR/.env" ]
+    then
+      echo "    env_file:"
+      echo "      - .env"
+    fi
+    cat <<'PTEOF'
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - /var/lib/docker/volumes:/var/lib/docker/volumes
 PTEOF
+  } > "$GS_PT_DIR/docker-compose.yml"
 }
 
+# gameserver-portainer enable [--secret]
 gs_pt_enable() {
-  local OTHER NEW=0 SECRET
+  local OTHER SECRET WANT_SECRET=0
+  [ "${1:-}" = --secret ] && WANT_SECRET=1
   if ! command -v docker > /dev/null 2>&1
   then
     echo "Docker is not installed here. Portainer agent needs Docker."
@@ -1000,15 +1015,16 @@ gs_pt_enable() {
   then
     echo "Port $GS_PT_PORT is already used by the container '$OTHER' (for example from the Proxmox helper)."
     echo "Nothing changed. Address in Portainer: $(gs_pt_ip):$GS_PT_PORT"
-    touch "$GS_PT_DIR/enabled" 2> /dev/null || true
+    mkdir -p "$GS_PT_DIR" && touch "$GS_PT_DIR/enabled"
     return 0
   fi
   mkdir -p "$GS_PT_DIR"
-  if [ ! -f "$GS_PT_DIR/.env" ]
+  NEW_SECRET=0
+  if [ "$WANT_SECRET" = 1 ] && [ ! -f "$GS_PT_DIR/.env" ]
   then
     SECRET=$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 32)
     (umask 077; printf 'AGENT_SECRET=%s\n' "$SECRET" > "$GS_PT_DIR/.env")
-    NEW=1
+    NEW_SECRET=1
   fi
   gs_pt_write_compose
   if ! (cd "$GS_PT_DIR" && docker compose up -d)
@@ -1021,12 +1037,18 @@ gs_pt_enable() {
   echo "Portainer agent is running."
   echo "  In Portainer: Environments > Add environment > Docker Standalone > Agent"
   echo "  Environment address: $(gs_pt_ip):$GS_PT_PORT"
-  if [ "$NEW" = 1 ]
+  if [ "$NEW_SECRET" = 1 ]
   then
     SECRET=$(. "$GS_PT_DIR/.env"; echo "$AGENT_SECRET")
-    echo "  Agent secret (shown only now; saved in $GS_PT_DIR/.env):"
+    echo "  Agent secret (shown only now; saved in $GS_PT_DIR/.env). Set the same AGENT_SECRET"
+    echo "  on the Portainer server, or the agent will refuse it:"
     echo "    $SECRET"
-    echo "  Use the same secret in Portainer if it asks for one."
+  elif [ -f "$GS_PT_DIR/.env" ]
+  then
+    echo "  This agent uses the secret in $GS_PT_DIR/.env (not shown again)."
+  else
+    echo "  No secret: the agent binds to the first Portainer server that connects."
+    echo "  Add it right away and keep port 9001 to the home network only."
   fi
   echo
 }
@@ -1054,17 +1076,17 @@ gs_pt_disable() {
     (cd "$GS_PT_DIR" && docker compose down) || return 1
   fi
   rm -f "$GS_PT_DIR/enabled"
-  echo "Portainer agent stopped. Its secret is kept in $GS_PT_DIR/.env."
+  echo "Portainer agent stopped. Its secret, if any, is kept in $GS_PT_DIR/.env."
 }
 
-# gameserver-portainer [enable|status|disable]
+# gameserver-portainer [enable [--secret]|status|disable]
 gs_portainer() {
   case "${1:-status}" in
-    enable|on) gs_pt_enable ;;
+    enable|on) gs_pt_enable "${2:-}" ;;
     status) gs_pt_status ;;
     disable|off) gs_pt_disable ;;
-    -h | --help | help) echo "Usage: gameserver-portainer [enable|status|disable]" ;;
-    *) echo "Usage: gameserver-portainer [enable|status|disable]"; return 1 ;;
+    -h | --help | help) echo "Usage: gameserver-portainer [enable|status|disable] [--secret]" ;;
+    *) echo "Usage: gameserver-portainer [enable|status|disable] [--secret]"; return 1 ;;
   esac
 }
 
@@ -2755,6 +2777,20 @@ then
   # shellcheck disable=SC1090
   GDIR=$(. "$CONF"; echo "$DIR")
   sha256sum "$GDIR/docker-compose.yml" "$GDIR/install-server-commands.sh" > "$STATE_DIR/deployed.sha256"
+fi
+
+# Ny installation: erbjud Portainer-agenten (ja som förval). Inget frågas när skriptet körs utan terminal.
+if [ "$FRESH" = 1 ] && [ -x /usr/local/bin/gameserver-portainer ]
+then
+  PT_ANS=j
+  if [ -t 0 ]
+  then
+    read -r -p "Lägg till Portainer-agenten (visar containrarna i Portainer)? [J/n]: " PT_ANS || PT_ANS=j
+  fi
+  case "${PT_ANS:-j}" in
+    n | N | nej | no) echo "Portainer-agenten hoppades över. Lägg till senare: gameserver-portainer enable" ;;
+    *) /usr/local/bin/gameserver-portainer enable || echo "Varning: Portainer-agenten startade inte. Kör gameserver-portainer senare." ;;
+  esac
 fi
 
 echo
