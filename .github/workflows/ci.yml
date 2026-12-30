@@ -18,6 +18,8 @@ jobs:
         run: shellcheck -S warning install.sh lib/*.sh games/*/install-server-commands.sh
       - name: Password fields described in every game profile
         run: python3 tools/check-profiles.py
+      - name: GAME_DISK documented for every game
+        run: python3 tools/check-disk.py
       - name: Python
         run: python3 -m py_compile lib/gsquery.py lib/mcp-server.py tools/build-commands.py
       - name: docker compose config

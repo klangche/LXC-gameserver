@@ -6,6 +6,7 @@ plus a uniform set of in-LXC commands. One folder per game: games/<game>/ (lower
 ## Required files in games/<game>/
 1. game.conf                  Copy games/valheim/game.conf and change the values: GAME, TITLE,
                                PASSWORDS=("KEY|Label" ...), GAME_CPU/GAME_RAM/GAME_DISK.
+                               GAME_DISK needs a row in docs/disk-sizing.md (same GB value, with source); tools/check-disk.py checks it in CI.
                                The root install.sh lists games/ automatically, asks for the game, then runs the
                                community-scripts docker.sh (unchanged) with these resources and installs the game inside the LXC.
 2. docker-compose.yml          The server. Must use `env_file: passwords.env`, take the server name from `${SERVER_NAME}`
