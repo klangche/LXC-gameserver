@@ -22,8 +22,16 @@ GS_BANNER_SHOWN=1
 
 # Kort ruta: ren text, ingen nätåtkomst och ingen docker, så att den visas direkt.
 gs_banner() {
+  # Lokalt: hostname -I och en markörfil, ingen nätåtkomst och ingen docker
+  local IP
+  IP=$(hostname -I 2>/dev/null | awk '{print $1}')
   echo
   echo "  Server commands (full list: gameserver-help)"
+  echo "    IP:       ${IP:-<lxc-ip>}"
+  if [ -f /opt/portainer-agent/enabled ]
+  then
+    echo "    Portainer agent: ${IP:-<lxc-ip>}:9001   (add in Portainer as an Agent environment)"
+  fi
   echo "    Status:   gameserver-status   gameserver-serverlog   gameserver-versions"
   echo "    Control:  gameserver-start    gameserver-stop        gameserver-restart"
   echo "    Data:     gameserver-backup   gameserver-update      gameserver-password"

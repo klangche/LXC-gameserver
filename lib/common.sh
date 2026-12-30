@@ -699,6 +699,7 @@ GS_COMMANDS=(
   "gameserver-update-lxc|[--dry-run|--force|--rollback [DIR]|--help]|update these commands from the Git repository, data is kept|gameserver-update-lxc --dry-run"
   "gameserver-check||check for command conflicts and startup-file problems|gameserver-check"
   "gameserver-mcp|[setup|serve|test]|MCP server for AI assistants (Claude, ...); no argument = how to connect|gameserver-mcp"
+  "gameserver-portainer|[enable|status|disable]|Portainer agent on port 9001: lists this LXC's Docker containers in Portainer; no argument = status|gameserver-portainer enable"
   "gameserver-help|[--full]|this list; --full adds arguments and examples (also: lxc-gameserver-help)|gameserver-help --full"
 )
 
@@ -841,6 +842,126 @@ print("run_code: " + r[2]["result"]["content"][0]["text"])'
   echo "gameserver-mcp test FAILED:"
   echo "$OUT"
   return 1
+}
+
+# ---------------------------------------------------------------- Portainer-agent
+# Lägger till en Portainer-agent (port 9001) som en EGEN compose-fil i /opt/portainer-agent.
+# Spelets docker-compose.yml och spelcontainrarna rörs inte, så spelet startar inte om.
+# Hemligheten (AGENT_SECRET) skapas en gång i $GS_PT_DIR/.env (läsbar bara för root) och visas
+# bara när den skapas. Den finns aldrig i repot eller i välkomstrutan.
+
+GS_PT_DIR=/opt/portainer-agent
+GS_PT_PORT=9001
+
+gs_pt_ip() {
+  local IP
+  IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+  echo "${IP:-<lxc-ip>}"
+}
+
+# Porten används av en annan container (t.ex. community-scripts-helperns Portainer-agent)?
+gs_pt_other_on_port() {
+  docker ps --format '{{.Names}}|{{.Ports}}' 2>/dev/null \
+    | awk -F'|' -v p=":${GS_PT_PORT}->" -v me=portainer-agent 'index($2, p) && $1 != me {print $1; exit}'
+}
+
+gs_pt_write_compose() {
+  mkdir -p "$GS_PT_DIR"
+  cat > "$GS_PT_DIR/docker-compose.yml" <<'PTEOF'
+name: portainer-agent
+services:
+  portainer-agent:
+    image: portainer/agent:lts
+    container_name: portainer-agent
+    restart: unless-stopped
+    ports:
+      - "9001:9001"
+    env_file:
+      - .env
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /var/lib/docker/volumes:/var/lib/docker/volumes
+PTEOF
+}
+
+gs_pt_enable() {
+  local OTHER NEW=0 SECRET
+  if ! command -v docker > /dev/null 2>&1
+  then
+    echo "Docker is not installed here. Portainer agent needs Docker."
+    return 1
+  fi
+  OTHER=$(gs_pt_other_on_port)
+  if [ -n "$OTHER" ] && ! docker ps --format '{{.Names}}' | grep -qx portainer-agent
+  then
+    echo "Port $GS_PT_PORT is already used by the container '$OTHER' (for example from the Proxmox helper)."
+    echo "Nothing changed. Address in Portainer: $(gs_pt_ip):$GS_PT_PORT"
+    touch "$GS_PT_DIR/enabled" 2> /dev/null || true
+    return 0
+  fi
+  mkdir -p "$GS_PT_DIR"
+  if [ ! -f "$GS_PT_DIR/.env" ]
+  then
+    SECRET=$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 32)
+    (umask 077; printf 'AGENT_SECRET=%s\n' "$SECRET" > "$GS_PT_DIR/.env")
+    NEW=1
+  fi
+  gs_pt_write_compose
+  if ! (cd "$GS_PT_DIR" && docker compose up -d)
+  then
+    echo "Could not start the Portainer agent. Game servers are untouched. Try: gameserver-portainer status"
+    return 1
+  fi
+  touch "$GS_PT_DIR/enabled"
+  echo
+  echo "Portainer agent is running."
+  echo "  In Portainer: Environments > Add environment > Docker Standalone > Agent"
+  echo "  Environment address: $(gs_pt_ip):$GS_PT_PORT"
+  if [ "$NEW" = 1 ]
+  then
+    SECRET=$(. "$GS_PT_DIR/.env"; echo "$AGENT_SECRET")
+    echo "  Agent secret (shown only now; saved in $GS_PT_DIR/.env):"
+    echo "    $SECRET"
+    echo "  Use the same secret in Portainer if it asks for one."
+  fi
+  echo
+}
+
+gs_pt_status() {
+  local OTHER
+  echo "Portainer agent address: $(gs_pt_ip):$GS_PT_PORT"
+  if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx portainer-agent
+  then
+    echo "  Status: running"
+  else
+    OTHER=$(gs_pt_other_on_port)
+    if [ -n "$OTHER" ]
+    then
+      echo "  Status: port $GS_PT_PORT used by container '$OTHER'"
+    else
+      echo "  Status: not running (enable with: gameserver-portainer enable)"
+    fi
+  fi
+}
+
+gs_pt_disable() {
+  if [ -f "$GS_PT_DIR/docker-compose.yml" ]
+  then
+    (cd "$GS_PT_DIR" && docker compose down) || return 1
+  fi
+  rm -f "$GS_PT_DIR/enabled"
+  echo "Portainer agent stopped. Its secret is kept in $GS_PT_DIR/.env."
+}
+
+# gameserver-portainer [enable|status|disable]
+gs_portainer() {
+  case "${1:-status}" in
+    enable|on) gs_pt_enable ;;
+    status) gs_pt_status ;;
+    disable|off) gs_pt_disable ;;
+    -h | --help | help) echo "Usage: gameserver-portainer [enable|status|disable]" ;;
+    *) echo "Usage: gameserver-portainer [enable|status|disable]"; return 1 ;;
+  esac
 }
 
 # gameserver-check: hittar alias/funktioner som skuggar kommandona, gamla startrader och
