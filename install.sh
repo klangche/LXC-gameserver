@@ -218,9 +218,18 @@ export var_cpu="${var_cpu:-$GAME_CPU}" var_ram="${var_ram:-$GAME_RAM}" var_disk=
 export var_os="${var_os:-debian}"
 export var_hostname="$HOSTNAME_CT"
 export var_ctid="${var_ctid:-$(pvesh get /cluster/nextid)}"
-CTID="$var_ctid"
-echo "Running community-scripts Docker helper (CPU $var_cpu, RAM $var_ram MB, disk ${var_disk}G, CT $CTID)..."
+echo "Running community-scripts Docker helper (CPU $var_cpu, RAM $var_ram MB, disk ${var_disk}G, suggested CT $var_ctid)..."
+# The helper's menu lets the user change the CT ID and hostname, so the new LXC is found by
+# what changed: the only ID that appeared while the helper ran. Never an existing LXC.
+IDS_BEFORE="$(pct list 2> /dev/null | awk 'NR>1 {print $1}' | sort || true)"
 bash -c "$(curl -fsSL "$DOCKER_HELPER")"
+IDS_NEW="$(comm -13 <(printf '%s\n' "$IDS_BEFORE") <(pct list 2> /dev/null | awk 'NR>1 {print $1}' | sort || true) | grep -v '^$' || true)"
+[ "$(printf '%s\n' "$IDS_NEW" | grep -c .)" -eq 1 ] \
+  || die "Could not find exactly one new LXC after the Docker helper (new IDs: '${IDS_NEW:-none}'). Nothing was installed into an existing LXC. Check 'pct list'."
+CTID="$IDS_NEW"
+HOSTNAME_CT="$(pct config "$CTID" 2> /dev/null | awk '/^hostname:/ {print $2}')"
+[ -n "$HOSTNAME_CT" ] || HOSTNAME_CT="gameserver-$GAME-$SLUG"
+echo "New LXC: CT $CTID ($HOSTNAME_CT)"
 pct status "$CTID" 2> /dev/null | grep -q running || die "LXC $CTID is not running; the Docker helper did not finish."
 
 # ---- 5. Install the game server, passwords and commands ----
