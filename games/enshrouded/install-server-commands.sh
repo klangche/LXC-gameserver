@@ -57,7 +57,8 @@ INSTALL_DIR=/opt/enshrouded
 PLAYER_QUERY=a2s:15637
 CHECK_APP_ID=2278520
 VERSION_CHECK=
-PASSWORD_FIELDS="Admin|SERVER_ROLE_0_PASSWORD,Friend|SERVER_ROLE_1_PASSWORD,Guest|SERVER_ROLE_2_PASSWORD"
+PASSWORD_FIELDS="Admin|SERVER_ROLE_0_PASSWORD,Friend|SERVER_ROLE_1_PASSWORD,Guest|SERVER_ROLE_2_PASSWORD,Visitor|SERVER_ROLE_3_PASSWORD"
+PASSWORD_CONFIG="game/enshrouded_server.json"
 PASSWORD_SOURCE="https://enshrouded.zendesk.com/hc/en-us/articles/19191581489309-Server-Roles-Configuration"
 # Official page: roles Admin, Friend, Guest, Visitor each with own password in enshrouded_server.json. Whether SERVER_ROLE_*_PASSWORD env overrides an existing file is NOT verified
 CONFEOF
@@ -244,9 +245,32 @@ os.replace(tmp, path)
   return 0
 }
 
+# Kontroll mot spelets egen configfil (PASSWORD_CONFIG i profilen). Jämförs med hash, värdet visas inte.
+# Enshrouded: "userGroups" med "name" och "password" i enshrouded_server.json (format enligt dokumentationen).
+gs_pw_verify_file() {
+  local KEY=$1 NAME=$2
+  [ -n "${PASSWORD_CONFIG:-}" ] || return 0
+  printf '%s' "$(gs_pw_value "$KEY")" | python3 -c '
+import hashlib, json, sys
+name, path = sys.argv[1], sys.argv[2]
+want = sys.stdin.read()
+try:
+    data = json.load(open(path))
+except Exception as e:
+    print("Game config not readable (%s): %s" % (path, type(e).__name__)); sys.exit(2)
+groups = [g for g in data.get("userGroups", []) if g.get("name") == name]
+if not groups:
+    print("Game config has no user group named %s: check the file by hand" % name); sys.exit(2)
+got = str(groups[0].get("password", ""))
+if hashlib.sha256(got.encode()).hexdigest() == hashlib.sha256(want.encode()).hexdigest():
+    print("OK: the game config file has the new value for %s." % name); sys.exit(0)
+print("The game config file still has another value for %s. The server reads this file, so it must be fixed." % name); sys.exit(1)
+' "$NAME" "$DIR/$PASSWORD_CONFIG"
+}
+
 # Kontroll: har containern det nya värdet? Jämförs med hash, så värdet visas inte.
 gs_pw_verify() {
-  local KEY=$1 WANT GOT
+  local KEY=$1 NAME=${2:-} WANT GOT RC=0
   WANT=$(gs_pw_value "$KEY" | sha256sum | cut -d' ' -f1)
   GOT=$(docker exec "$CONTAINER" printenv "$KEY" 2>/dev/null | sha256sum | cut -d' ' -f1)
   if [ -z "$GOT" ] || [ "$GOT" = "$(printf '' | sha256sum | cut -d' ' -f1)" ]
@@ -255,12 +279,16 @@ gs_pw_verify() {
   fi
   if [ "$WANT" = "$GOT" ]
   then
-    echo "OK: the running server uses the new value."
+    echo "OK: the running container has the new value."
   else
-    echo "The running server still has the old value. Restart it with gameserver-restart and check again."
-    echo "Enshrouded keeps its own settings file in $DIR/game (enshrouded_server.json); if the new value is still not used, say so and we look at that file."
-    return 1
+    echo "The running container still has the old value. Restart it with gameserver-restart and check again."
+    RC=1
   fi
+  if [ -n "$NAME" ] && [ -n "${PASSWORD_CONFIG:-}" ]
+  then
+    gs_pw_verify_file "$KEY" "$NAME" || RC=1
+  fi
+  return "$RC"
 }
 
 gs_password() {
@@ -314,7 +342,7 @@ gs_password() {
           then
             read -r -p "Restart the server now so it uses the new value? [y/N] " C || return 0
             case "$C" in
-              y | Y | yes) gs_restart && gs_pw_verify "${KEYS[$I]}" ;;
+              y | Y | yes) gs_restart && gs_pw_verify "${KEYS[$I]}" "${NAMES[$I]}" ;;
               *) echo "Not restarted. Run: gameserver-restart" ;;
             esac
           fi
