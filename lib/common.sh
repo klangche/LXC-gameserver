@@ -304,6 +304,22 @@ gs_docker_taillog() {
   fi
 }
 
+# Sparmappen som spelet läser: saveDirectory i configen SAVE_CONFIG (relativt DATA_DIR).
+# Skriver sökvägen relativt DATA_DIR, t.ex. server/savegame. Kontrollen i update-lxc.sh är samma.
+gs_save_rel() {
+  python3 -c 'import json, os, sys
+cfg, key, rel = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    data = json.load(open(cfg))
+except Exception as e:
+    sys.stderr.write("cannot read %s (%s)\n" % (rel, type(e).__name__)); sys.exit(2)
+sd = data.get(key) if isinstance(data, dict) else None
+if not isinstance(sd, str) or not sd:
+    sys.stderr.write("%s has no %s\n" % (rel, key)); sys.exit(2)
+print(os.path.normpath(os.path.join(os.path.dirname(rel), sd)))
+' "$DATA_DIR/$SAVE_CONFIG" "$SAVE_KEY" "$SAVE_CONFIG"
+}
+
 gs_docker_backup() {
   cd "$DIR" || exit 1
   mkdir -p backups
@@ -311,6 +327,19 @@ gs_docker_backup() {
   STAMP=$(date +%Y%m%d-%H%M%S)
   OUT="backups/savegame-$STAMP.tar.gz"
   local -a SUBS=()
+  if [ -n "${SAVE_CONFIG:-}" ]
+  then
+    local SAVE_REL
+    SAVE_REL=$(gs_save_rel) || { echo "Backup failed: the save folder is not known (see above). Nothing saved."; return 1; }
+    if [ -z "$(find "$DATA_DIR/$SAVE_REL" -type f 2>/dev/null | head -n1)" ]
+    then
+      echo "Backup failed: no world found in $DIR/$DATA_DIR/$SAVE_REL. Nothing saved."; return 1
+    fi
+    SUBS=("$SAVE_REL" "$SAVE_CONFIG")
+    tar -czf "$OUT" -C "$DATA_DIR" "${SUBS[@]}" 2>/dev/null || { echo "Backup failed"; return 1; }
+    echo "Backup saved: $DIR/$OUT"
+    return 0
+  fi
   read -ra SUBS <<< "$SAVE_SUB"
   if tar -czf "$OUT" -C "$DATA_DIR" "${SUBS[@]}" 2>/dev/null || tar -czf "$OUT" "$DATA_DIR"
   then

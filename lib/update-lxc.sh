@@ -523,12 +523,32 @@ ul_backup() {
     DATA_DIR=$(. "$CONF"; echo "$DATA_DIR")
     # shellcheck disable=SC1090
     SAVE_SUB=$(. "$CONF"; echo "$SAVE_SUB")
-    local -a SUBS=()
-    read -ra SUBS <<< "$SAVE_SUB"
-    for SUB in "${SUBS[@]}"
-    do
-      DATA+=("$DATA_DIR/$SUB")
-    done
+    SAVE_CONFIG=$(. "$CONF"; echo "${SAVE_CONFIG:-}")
+    SAVE_KEY=$(. "$CONF"; echo "${SAVE_KEY:-}")
+    if [ -n "$SAVE_CONFIG" ]
+    then
+      local SAVE_REL
+      SAVE_REL=$(python3 -c 'import json, os, sys
+cfg, key, rel = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    data = json.load(open(cfg))
+except Exception as e:
+    sys.stderr.write("cannot read %s (%s)\n" % (rel, type(e).__name__)); sys.exit(2)
+sd = data.get(key) if isinstance(data, dict) else None
+if not isinstance(sd, str) or not sd:
+    sys.stderr.write("%s has no %s\n" % (rel, key)); sys.exit(2)
+print(os.path.normpath(os.path.join(os.path.dirname(rel), sd)))
+' "$DATA_DIR/$SAVE_CONFIG" "$SAVE_KEY" "$SAVE_CONFIG") \
+        || { echo "Saves-only update stopped: the save folder is not known (see above)."; return 1; }
+      DATA+=("$DATA_DIR/$SAVE_REL" "$DATA_DIR/$SAVE_CONFIG")
+    else
+      local -a SUBS=()
+      read -ra SUBS <<< "$SAVE_SUB"
+      for SUB in "${SUBS[@]}"
+      do
+        DATA+=("$DATA_DIR/$SUB")
+      done
+    fi
   else
     while IFS= read -r D
     do
