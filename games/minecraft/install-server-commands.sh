@@ -1737,7 +1737,10 @@ main() {
     echo "  $REPO_DIR is on branch '${BRANCH:-detached HEAD}', expected '$REPO_BRANCH'. Refusing to continue."
     return 2
   fi
-  if [ -n "$(git -C "$REPO_DIR" status --porcelain)" ]
+  # Fail closed: if git cannot report the status, the clone is not known to be clean.
+  local DIRTY
+  DIRTY=$(git -C "$REPO_DIR" status --porcelain) || { echo "  git cannot read the status of $REPO_DIR. Nothing was changed."; return 2; }
+  if [ -n "$DIRTY" ]
   then
     echo "  $REPO_DIR has local changes (they would be lost or mixed in):"
     git -C "$REPO_DIR" status --short | sed 's/^/    /'
@@ -2362,9 +2365,9 @@ ul_rollback() {
     case "$A" in y|Y|yes|j|J|ja) ;; *) echo "Cancelled."; return 2 ;; esac
   fi
   ul_restore "$B" || { echo "Restore failed."; return 4; }
-  local BEFORE
+  local BEFORE CLEAN
   BEFORE=$(sed -n 's/^repo_before=//p' "$B/INFO")
-  if [ -n "$BEFORE" ] && [ -d "$REPO_DIR/.git" ] && [ -z "$(git -C "$REPO_DIR" status --porcelain)" ]
+  if [ -n "$BEFORE" ] && [ -d "$REPO_DIR/.git" ] && CLEAN=$(git -C "$REPO_DIR" status --porcelain) && [ -z "$CLEAN" ]
   then
     git -C "$REPO_DIR" checkout -q -B "$REPO_BRANCH" "$BEFORE" && echo "  repository clone back at ${BEFORE:0:7}"
   fi
@@ -2453,8 +2456,9 @@ do
   then
     # Spelets gamla update skuggar helperns /usr/bin/update. Flyttas till backup, inte raderas.
     OLDBK=/var/backups/gameserver/legacy-commands-$STAMP
-    mkdir -p "$OLDBK" && mv -f -- "$F" "$OLDBK/update"
-    echo "  flyttade det gamla kommandot update till $OLDBK/update (gameserver-update gör spelets uppdatering; helperns update nås igen)"
+    mkdir -p "$OLDBK" && DEST=$(mktemp "$OLDBK/update.XXXXXX") && mv -f -- "$F" "$DEST" \
+      && echo "  flyttade det gamla kommandot update till $DEST (gameserver-update gör spelets uppdatering; helperns update nås igen)" \
+      || echo "  Varning: kunde inte flytta $F; lämnas orörd."
   else
     echo "  Varning: $F är inte ett av våra kommandon; lämnas orört."
   fi
