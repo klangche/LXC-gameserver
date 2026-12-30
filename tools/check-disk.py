@@ -3,8 +3,10 @@
 
 Each games/<game>/game.conf sets GAME_DISK in whole GB. docs/disk-sizing.md has one table row per
 game: Game | GAME_DISK | Need | Parts | Source. The check fails if a game has no row, if the row's
-GAME_DISK differs from game.conf, if Parts or Source is empty, or if GAME_DISK is below Need / 0.8.
+GAME_DISK differs from game.conf, if Parts or Source is empty, or if GAME_DISK is not Need / 0.8
+rounded up to a multiple of 5 GB.
 """
+import math
 import pathlib
 import re
 import sys
@@ -46,9 +48,11 @@ for game in games:
         continue
     if not parts or not source:
         errors.append("docs/disk-sizing.md: %s must state its Parts and Source" % title.group(1))
-    if disk < need_gb / 0.8:
-        errors.append("docs/disk-sizing.md: %s GAME_DISK=%d is below Need %.2f / 0.8 = %.2f GB"
-                      % (title.group(1), disk, need_gb, need_gb / 0.8))
+    limit = need_gb / 0.8
+    smallest = math.ceil(limit / 5) * 5
+    if disk != smallest:
+        errors.append("docs/disk-sizing.md: %s GAME_DISK=%d; Need %.2f / 0.8 = %.2f GB rounds up to %d GB"
+                      % (title.group(1), disk, need_gb, limit, smallest))
 
 if errors:
     print("\n".join(errors))

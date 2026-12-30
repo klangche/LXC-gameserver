@@ -15,7 +15,7 @@ OUT=$(printf '\n' | var_game=valheim var_servername="Friends" var_mcp=no \
   bash "$REPO/install.sh" 2>&1)
 check "install.sh exit code" 0 "$?"
 echo "$OUT" | tail -n 2
-check "helper got the game's settings" "var_cpu=4 var_ctid=105 var_disk=14 var_hostname=gameserver-valheim-friends var_os=debian var_ram=4096" \
+check "helper got the game's settings" "var_cpu=4 var_ctid=105 var_disk=15 var_hostname=gameserver-valheim-friends var_os=debian var_ram=4096" \
   "$(grep -E '^var_(cpu|ctid|disk|hostname|os|ram)=' /var/log/fake-helper.env | tr '\n' ' ' | sed 's/ $//')"
 md5sum /usr/bin/update > /tmp/helper-update.md5
 check "passwords.env: 600 with a 16-character generated password" "600 1" "$(stat -c %a /opt/valheim/passwords.env) $(grep -cE '^SERVER_PASS=[A-Za-z0-9]{16}$' /opt/valheim/passwords.env)"
