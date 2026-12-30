@@ -919,7 +919,7 @@ gs_mcp_setup() {
   echo
   echo "STEP 3 - in Terminal on your computer: add it to your AI client, then test"
   echo "     Claude Code:  claude mcp add $NAME -- ssh -i ~/.ssh/gameserver -o IdentitiesOnly=yes -T root@$IP gameserver-mcp serve"
-  echo "     Other clients (JSON): command \"ssh\", args [\"-i\", \"~/.ssh/gameserver\", \"-T\", \"root@$IP\", \"gameserver-mcp\", \"serve\"]"
+  echo "     Other clients (JSON config): {\"mcpServers\": {\"$NAME\": {\"command\": \"ssh\", \"args\": [\"-i\", \"~/.ssh/gameserver\", \"-o\", \"IdentitiesOnly=yes\", \"-T\", \"root@$IP\", \"gameserver-mcp\", \"serve\"]}}}"
   echo "     Test (prints JSON, no password):  ssh -i ~/.ssh/gameserver -T root@$IP gameserver-mcp test"
   if [ -f /opt/mcp/docker-compose.yml ]
   then
