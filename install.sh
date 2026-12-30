@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # LXC-gameserver installer. Run on the Proxmox host shell (same line for every game):
 #   bash -c "$(curl -fsSL https://raw.githubusercontent.com/klangche/LXC-gameserver/main/install.sh)"
-# Asks for the game, runs the community-scripts Docker helper with the game's settings,
+# Asks only for the game (everything else is automatic), runs the community-scripts Docker helper with the game's settings,
 # then installs the game server, passwords and the gameserver-* commands inside the LXC.
 # The helper is run exactly as community-scripts publishes it; nothing it installs is changed.
 # Run it again on a host that already has game LXCs to update one of them instead: its data,
 # passwords and settings are kept (snapshot first, then gameserver-update-lxc with backup + rollback).
-# Optional: var_action (new/update), var_update_ctid, var_snapshot (yes/no), var_mcp (yes/no), var_game, var_cpu, var_ram, var_disk, var_os, var_ctid, var_servername, var_version, GS_RAW
+# Optional: var_action (new/update), var_update_ctid, var_snapshot (yes/no), var_mcp (yes/no, default no), var_game, var_cpu, var_ram, var_disk, var_os, var_ctid, var_servername, var_version, GS_RAW
 set -euo pipefail
 
 GS_RAW="${GS_RAW:-https://raw.githubusercontent.com/klangche/LXC-gameserver/main}"
@@ -164,68 +164,53 @@ CONF="$(curl -fsSL "$GS_RAW/games/$CHOICE/game.conf")" || die "No game.conf for 
 eval "$CONF"
 echo "=== $TITLE gameserver ==="
 
-# ---- 2. Servername ----
+# ---- 2. Servername: no prompt. A random name unless var_servername is set ----
 slug() { echo "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g'; }
+lxc_name_for() { local h="gameserver-$GAME-$1"; echo "${h:0:63}"; }
+ct_of_name() {
+  local e
+  for e in "${EXISTING[@]}"
+  do
+    [ "${e##*|}" = "$1" ] && { echo "${e%%|*}"; return 0; }
+  done
+  return 1
+}
+name_taken() { ct_of_name "$1" > /dev/null; }
 SERVERNAME="${var_servername:-}"
-SERVER_NAMES=()
-while [ -z "$(slug "$SERVERNAME")" ]
-do
-  if [ -z "$SERVERNAME" ]
-  then
-    read -r -p "Servername (enter your own, or leave empty for a random server name): " SERVERNAME
-    if [ -z "$SERVERNAME" ]
-    then
-      if [ "${#SERVER_NAMES[@]}" -eq 0 ]
-      then
-        mapfile -t SERVER_NAMES < <(curl -fsSL "$GS_RAW/server-names.txt" | grep -vE '^[[:space:]]*(#|$)')
-        [ "${#SERVER_NAMES[@]}" -gt 0 ] || die "No random server names found in $GS_RAW/server-names.txt."
-      fi
-      SERVERNAME="${SERVER_NAMES[$((RANDOM % ${#SERVER_NAMES[@]}))]}"
-      echo "  Random servername: $SERVERNAME"
-    fi
-  else
-    read -r -p "Servername must contain letters or numbers; try again: " SERVERNAME
-  fi
-done
+if [ -n "$SERVERNAME" ] && [ -z "$(slug "$SERVERNAME")" ]
+then
+  die "var_servername must contain letters or numbers (got '$SERVERNAME')."
+fi
+if [ -z "$SERVERNAME" ]
+then
+  mapfile -t SERVER_NAMES < <(curl -fsSL "$GS_RAW/server-names.txt" | grep -vE '^[[:space:]]*(#|$)')
+  [ "${#SERVER_NAMES[@]}" -gt 0 ] || die "No random server names found in $GS_RAW/server-names.txt."
+  for _ in $(seq 1 50)
+  do
+    SERVERNAME="${SERVER_NAMES[$((RANDOM % ${#SERVER_NAMES[@]}))]}"
+    name_taken "$(lxc_name_for "$(slug "$SERVERNAME")")" || break
+  done
+  echo "Random servername: $SERVERNAME (set var_servername=... to choose your own)"
+fi
 SLUG="$(slug "$SERVERNAME")"
-HOSTNAME_CT="gameserver-$GAME-$SLUG"
-HOSTNAME_CT="${HOSTNAME_CT:0:63}"
-for e in "${EXISTING[@]}"
-do
-  if [ "${e##*|}" = "$HOSTNAME_CT" ]
-  then
-    die "An LXC named $HOSTNAME_CT already exists (CT ${e%%|*}); it is left alone. Pick another servername, or run again and choose 'Update an existing one'."
-  fi
-done
+HOSTNAME_CT="$(lxc_name_for "$SLUG")"
+if name_taken "$HOSTNAME_CT"
+then
+  die "An LXC named $HOSTNAME_CT already exists (CT $(ct_of_name "$HOSTNAME_CT")); it is left alone. Run again with var_servername=<other name>, or choose 'Update an existing one'."
+fi
 echo "LXC name: $HOSTNAME_CT"
 
-# ---- 3. Passwords (all mandatory; empty input = generated) ----
+# ---- 3. Passwords: generated, no prompt. Shown at the end; change with gameserver-password ----
 declare -A PW
+gen_pw() { local p; p="$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom 2> /dev/null | head -c 16)" || true; echo "$p"; }
 for entry in "${PASSWORDS[@]}"
 do
-  key="${entry%%|*}"; label="${entry#*|}"
-  while true
-  do
-    read -r -s -p "$label [$key] (empty = generate random): " val; echo
-    if [ -z "$val" ]
-    then
-      val="$(head -c 512 /dev/urandom | tr -dc 'A-Za-z0-9' | head -c 16)"
-      echo "  generated: $val"
-    fi
-    if [[ "$val" =~ ^[A-Za-z0-9_.@-]{5,}$ ]]
-    then
-      PW[$key]="$val"; break
-    fi
-    echo "  Use at least 5 characters: letters, digits and _ . @ -"
-  done
+  key="${entry%%|*}"
+  PW[$key]="$(gen_pw)"
 done
 
-# ---- 3b. Optional MCP server ----
-MCP="${var_mcp:-}"
-if [ -z "$MCP" ]
-then
-  read -r -p "Also add the filesystem MCP container (raw file access to /opt over HTTP, no authentication)? The gameserver-mcp server is always installed. [y/N]: " MCP
-fi
+# ---- 3b. Optional filesystem MCP container: off unless var_mcp=yes (no prompt) ----
+MCP="${var_mcp:-no}"
 case "$MCP" in y | Y | yes | YES | 1 | true) MCP=yes ;; *) MCP=no ;; esac
 
 # ---- 4. Create the LXC with the community-scripts Docker helper ----
@@ -276,6 +261,13 @@ fi
 IP="$(pct exec "$CTID" -- hostname -I 2> /dev/null | awk '{print $1}')"
 echo
 echo "Done. $TITLE server '$HOSTNAME_CT' (CT $CTID) is starting at ${IP:-unknown}."
+echo
+echo "Game passwords (saved in $DIR/passwords.env in the LXC; change them with gameserver-password, then gameserver-restart):"
+for entry in "${PASSWORDS[@]}"
+do
+  key="${entry%%|*}"
+  echo "  ${entry#*|}: ${PW[$key]}"
+done
 echo "Enter it with: pct enter $CTID   (commands: gameserver-help, gameserver-password, gameserver-status, ...)"
 # How to connect an AI assistant (gameserver-mcp is installed in every LXC; also: gameserver-mcp in the LXC)
 pct exec "$CTID" -- gameserver-mcp setup 2> /dev/null || true

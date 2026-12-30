@@ -20,10 +20,10 @@ What happens:
 2. **Settings**: CPU, RAM and disk are set for that game, then the community-scripts Docker helper (`ct/docker.sh`) is run with them, e.g. for Enshrouded:
    `var_cpu="4" var_ram="8192" var_disk="30" var_os='debian' bash -c "$(curl -fsSL https://raw.githubusercontent.com/community-scripts/ProxmoxVE/main/ct/docker.sh)"`
    It creates the LXC with Docker. You can still adjust its settings in its own menu.
-3. **Servername**: enter a name of your choice, or leave it empty to choose a random server name. Random name candidates are listed in [`server-names.txt`](server-names.txt); add one name per line to include other breeds or animals.
+3. **Servername**: chosen at random, no question asked. Candidates are listed in [`server-names.txt`](server-names.txt); add one name per line to include other breeds or animals. To pick your own, set `var_servername="friends"` before the line.
    - LXC name is always `gameserver-<game>-<servername>`, e.g. `gameserver-valheim-friends` or `gameserver-valheim-whippet`.
    - The in-game server name is the LXC name.
-4. **Passwords**: every password the game has is asked (empty = random). Change them later with `gameserver-password` (opens all of them in nano), then run `gameserver-restart`.
+4. **Passwords**: generated at random, no question asked. They are printed at the end and saved in `/opt/<game>/passwords.env` in the LXC. Change them later with `gameserver-password` (opens all of them in nano), then run `gameserver-restart`.
 5. **Install**: the game server and the `gameserver-*` commands are installed in the LXC and started.
 6. **AI assistant**: the installer ends by showing how to connect Claude (or another MCP client) to the server. See [AI assistants (MCP)](#ai-assistants-mcp).
 
@@ -104,7 +104,7 @@ else:
 
 ### Optional filesystem MCP container
 
-The installer also asks whether to add a separate filesystem MCP container (`var_mcp=yes|no` to skip the question). It runs next to the game in the LXC ([mcp/docker-compose.yml](mcp/docker-compose.yml)) and exposes raw file access to `/opt` (game compose files, passwords, configs) over streamable HTTP at `http://<lxc-ip>:8000/mcp`. There is **no authentication**: keep it on a trusted LAN and never forward port 8000. For managing the server, `gameserver-mcp` above is the safer choice.
+The installer does not add a separate filesystem MCP container unless you set `var_mcp=yes`. When added, it runs next to the game in the LXC ([mcp/docker-compose.yml](mcp/docker-compose.yml)) and exposes raw file access to `/opt` (game compose files, passwords, configs) over streamable HTTP at `http://<lxc-ip>:8000/mcp`. There is **no authentication**: keep it on a trusted LAN and never forward port 8000. For managing the server, `gameserver-mcp` above is the safer choice.
 
 ## Games
 
