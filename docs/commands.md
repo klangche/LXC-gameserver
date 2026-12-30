@@ -16,7 +16,7 @@ functions, they work the same in a terminal, a script, cron and `ssh host <comma
 | `gameserver-update` | – | Back up the savegame, pull the newest image, update the game files, restart | `gameserver-update` |
 | `gameserver-versions` | – | Image date, and the installed vs latest Steam build where known | `gameserver-versions` |
 | `gameserver-backup` | – | Savegame backup to `/opt/<game>/backups/savegame-<time>.tar.gz` | `gameserver-backup` |
-| `gameserver-password` | – | Edit all passwords (`passwords.env`) in nano; run `gameserver-restart` afterwards. Same: `gameserver-passwords` | `gameserver-password` |
+| `gameserver-password` | – | Shows the password field names (values are never shown), then edits all passwords (`passwords.env`) in nano; run `gameserver-restart` afterwards. Same: `gameserver-passwords` | `gameserver-password` |
 | `gameserver-logs` | – | Live container logs (last 100 lines, then follow) | `gameserver-logs` |
 | `gameserver-auto-update` | `[on\|off\|status\|log]` | Automatic game updates. Without an argument it asks 3 questions (see the README) | `gameserver-auto-update status` |
 | `gameserver-update-lxc` | `[--dry-run] [--force] [--saves-only] [--allow-volume-change] [--yes]`, `--rollback [DIR]`, `--help` | Update these commands and the compose file from the Git repository. Game data is kept. See [update-lxc.md](update-lxc.md) | `gameserver-update-lxc --dry-run` |

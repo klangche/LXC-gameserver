@@ -158,6 +158,12 @@ gs_update()    { gs_dispatch update; }
 gs_logtail()   { gs_dispatch taillog "${1:-100}"; }
 
 gs_secrets() {
+  if [ -f "$SECRETS_PATH" ]
+  then
+    echo "Password fields in $SECRETS_PATH (values are never shown):"
+    sed -E 's/^([A-Za-z0-9_]+)=.*/\1=<hidden>/' "$SECRETS_PATH"
+    echo
+  fi
   nano "$SECRETS_PATH"
   echo
   echo "$1"
@@ -806,7 +812,7 @@ GS_COMMANDS=(
   "gameserver-update||backup, update the game (image/files), restart|gameserver-update"
   "gameserver-versions||installed vs latest game version|gameserver-versions"
   "gameserver-backup||backup of the savegame to DIR/backups|gameserver-backup"
-  "gameserver-password||edit all passwords in nano, then run gameserver-restart (also: gameserver-passwords)|gameserver-password"
+  "gameserver-password||edit all passwords in nano (lists field names, never values), then run gameserver-restart (also: gameserver-passwords)|gameserver-password"
   "gameserver-logs||live container/system logs|gameserver-logs"
   "gameserver-auto-update|[on|off|status|log]|automatic game updates; no argument = asks 3 questions|gameserver-auto-update status"
   "gameserver-update-lxc|[--dry-run|--force|--rollback [DIR]|--help]|update these commands from the Git repository, data is kept|gameserver-update-lxc --dry-run"

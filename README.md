@@ -41,7 +41,7 @@ Typing `bash`, opening a terminal or logging in shows the list once (`gameserver
 | `gameserver-start`, `gameserver-stop`, `gameserver-restart` | control the game server |
 | `gameserver-update` | backup + update the game itself |
 | `gameserver-versions`, `gameserver-backup` | installed vs latest version, savegame backup |
-| `gameserver-password` | edit all passwords in nano, then `gameserver-restart` |
+| `gameserver-password` | edit all passwords in nano (shows field names, never values), then `gameserver-restart` |
 | `gameserver-auto-update [on\|off\|status\|log]` | automatic game updates (see below) |
 | `gameserver-update-lxc [--dry-run]` | update these commands from this repository; game data is kept |
 | `gameserver-check` | find command conflicts and startup-file problems |
@@ -104,12 +104,12 @@ The installer also asks whether to add a separate filesystem MCP container (`var
 
 | Game | Folder | Passwords asked | Ports |
 |------|--------|-----------------|-------|
-| Enshrouded | [games/enshrouded](games/enshrouded) | Admin, Friend, Guest role passwords | 15636-15637/udp |
-| Valheim | [games/valheim](games/valheim) | server password (min 5 chars) | 2456-2458/udp |
-| Windrose | [games/windrose](games/windrose) | server password | 7777/udp+tcp, 7778/udp |
-| Minecraft (Java) | [games/minecraft](games/minecraft) | RCON password | 25565/tcp |
-| Rust | [games/rust](games/rust) | RCON password | 28015/udp, 28016/tcp, 28082/tcp |
-| Counter-Strike 2 | [games/cs2](games/cs2) | server password, RCON password, Steam GSLT token | 27015/tcp+udp |
+| Enshrouded | [games/enshrouded](games/enshrouded) | SERVER_ROLE_0_PASSWORD (Admin), SERVER_ROLE_1_PASSWORD (Friend), SERVER_ROLE_2_PASSWORD (Guest) | 15636-15637/udp |
+| Valheim | [games/valheim](games/valheim) | SERVER_PASS (server password, min 5 chars) | 2456-2458/udp |
+| Windrose | [games/windrose](games/windrose) | SERVER_PASSWORD (server password) | 7777/udp+tcp, 7778/udp |
+| Minecraft (Java) | [games/minecraft](games/minecraft) | RCON_PASSWORD (RCON password) | 25565/tcp |
+| Rust | [games/rust](games/rust) | RUST_RCON_PASSWORD (RCON password) | 28015/udp, 28016/tcp, 28082/tcp |
+| Counter-Strike 2 | [games/cs2](games/cs2) | CS2_PW (server password), CS2_RCONPW (RCON password), SRCDS_TOKEN (Steam GSLT token) | 27015/tcp+udp |
 
 Notes: Counter-Strike 2 needs a Steam [Game Server Login Token](https://steamcommunity.com/dev/managegameservers) (app 730). Game images are community-maintained; check their documentation if an environment variable changes. Forward the listed ports on your router.
 
