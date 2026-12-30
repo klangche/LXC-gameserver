@@ -59,6 +59,21 @@ new container with `docker stop -t 240`, copy the newest save back to the old la
 the old compose file again. The old game files must download again, so allow time and disk space.
 A Proxmox backup taken before the move is the complete restore point.
 
+For Enshrouded the way back is the Proxmox backup, not the old image. In a test the old image was
+removed, and after its game files were deleted it started but did not download the game again.
+So do not delete the old game files until the new server has run in the game, and keep the
+Proxmox backup until then.
+
+## Enshrouded roles and server name
+
+- The server name follows `SERVER_NAME` in `.env` at every start. The image writes it into
+  `enshrouded_server.json`, so a restart with a different `.env` changes the name.
+- The image writes roles from `SERVER_ROLE_<n>_*` variables. Roles that are not in the environment
+  keep what the JSON file already has. Set all roles in the environment (0 to 3 in the repo
+  profile, Visitor is role 3) so that a fresh install gets them too.
+- Passwords are compared by hash after a move, not printed. A role's password can be missing in
+  the new environment while the old JSON still has it. Check each role after the move.
+
 ## Timeouts
 
 Commands that call `docker inspect` in a loop, such as the auto-update timer, use `timeout` so
