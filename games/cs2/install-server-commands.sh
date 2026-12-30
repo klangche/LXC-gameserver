@@ -1334,14 +1334,22 @@ gs_check() {
   CNT=$(echo exit | bash -il 2>/dev/null | grep -c ' commands (')
   echo "  interactive login (bash -l):   command list shown $CNT time(s) (expected 1)"
   [ "$CNT" = 1 ] || BAD=1
-  OUT=$(bash -c true 2>&1; bash -lc true 2>&1)
+  # ssh 'command', scp and rsync start a non-login shell (bash -c): that one must be silent.
+  OUT=$(bash -c true 2>&1)
   if [ -n "$OUT" ]
   then
     BAD=1
     echo "  NON-INTERACTIVE shells print output (breaks scp/rsync/ssh commands):"
     echo "$OUT" | head -n 5 | sed 's/^/    /'
   else
-    echo "  non-interactive (bash -c, bash -lc): silent (expected)"
+    echo "  non-interactive (bash -c): silent (expected)"
+  fi
+  # A login shell (bash -lc) may print the Proxmox helper's banner from /etc/profile.d. That does not
+  # break ssh commands, scp or rsync, so it is information only.
+  LOGOUT=$(bash -lc true 2>&1)
+  if [ -n "$LOGOUT" ]
+  then
+    echo "  INFO    login shells (bash -lc) print the Proxmox helper's banner from /etc/profile.d (ssh, scp and rsync are not affected)"
   fi
   echo
   if [ "$BAD" = 0 ]
