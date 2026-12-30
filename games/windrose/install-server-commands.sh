@@ -395,17 +395,53 @@ gs_docker_restart() {
   echo "Server restarting..."
 }
 
-# Väntar (högst GS_START_WAIT sekunder, standard 60) tills containern kör. Exit 1 annars.
+# Alla portar som compose-filen publicerar syns på värden (tomt krav = host-nätverk, då klart direkt)
+gs_docker_ports_ok() {
+  local P
+  for P in $(docker inspect -f '{{range $p, $b := .HostConfig.PortBindings}}{{$p}} {{end}}' "$CONTAINER" 2>/dev/null)
+  do
+    [ -n "$(docker port "$CONTAINER" "$P" 2>/dev/null)" ] || return 1
+  done
+  return 0
+}
+
+# Väntar (högst GS_START_WAIT sekunder, standard 60) tills containern kör OCH dess portar är publicerade.
+# Kör men utan portar: återskapas en gång (--force-recreate). Fortfarande utan portar: "NOT reachable", exit 1.
 gs_docker_running() {
-  local WAIT="${GS_START_WAIT:-60}" T=0 STATE
+  local WAIT="${GS_START_WAIT:-60}" LIM=6 T=0 STATE RECREATED=0
+  [ "$WAIT" -lt "$LIM" ] && LIM=0
   while :
   do
     STATE=$(timeout 15 docker inspect -f '{{.State.Status}}' "$CONTAINER" 2>/dev/null)
-    [ "$STATE" = running ] && return 0
-    [ "$T" -ge "$WAIT" ] && return 1
+    if [ "$STATE" = running ]
+    then
+      gs_docker_ports_ok && return 0
+      if [ "$RECREATED" = 0 ] && [ "$T" -ge "$LIM" ]
+      then
+        RECREATED=1
+        echo "The container runs without its published ports; recreating it..."
+        (cd "$DIR" && docker compose up -d --force-recreate) > /dev/null 2>&1
+        gs_docker_ports_ok && return 0
+      fi
+    fi
+    if [ "$T" -ge "$WAIT" ]
+    then
+      [ "$STATE" = running ] && echo "The server runs but is NOT reachable: its ports are not published. Check: gameserver-status, and whether another program uses the port."
+      return 1
+    fi
     sleep 3
     T=$((T + 3))
   done
+}
+
+# Startad och nåbar? Docker: gs_docker_running. Native: tjänsten är aktiv.
+gs_au_up() {
+  if [ "$MODE" = docker ]
+  then
+    gs_docker_running
+  else
+    gs_au_running
+  fi
 }
 
 # Felmeddelande när uppdateringen stannar mitt i. Startar servern igen med filerna som finns på disken
@@ -1060,7 +1096,7 @@ gs_au_run() {
         NEXT_TRY=$((NOW + AU_RETRY_MIN * 60 * AU_FAILS))
         gs_au_log "Update FAILED (attempt $AU_FAILS of $AU_MAX_TRIES), see the lines above. Next try after $(date -d "@$NEXT_TRY" '+%H:%M')."
       fi
-      if ! gs_au_running
+      if ! gs_au_up
       then
         REVIVE=1
         REVIVE_N=0
@@ -1077,7 +1113,7 @@ gs_au_run() {
 gs_au_revive() {
   REVIVE_N=$((REVIVE_N + 1))
   NEXT_REVIVE=$(( $(date +%s) + 3600 ))
-  if (gs_start) >> "$AU_LOG" 2>&1 && gs_au_running
+  if (gs_start) >> "$AU_LOG" 2>&1 && gs_au_up
   then
     gs_au_log "Server started again after the failed update."
     REVIVE=0

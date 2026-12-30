@@ -10,6 +10,7 @@ AU_STATE_DIR="$T/state"; AU_STATE="$AU_STATE_DIR/auto-update.state"; AU_LOG="$T/
 # gs_update runs in a subshell in the real code, so the server state lives in a file
 gs_update() { echo u >> "$T/calls"; [ "$UPD_RC" = 0 ] && return 0; [ "$UPD_STOPS" = 1 ] && echo 0 > "$T/running"; return 1; }
 gs_au_running() { [ "$(cat "$T/running" 2>/dev/null)" = 1 ]; }
+gs_au_up() { gs_au_running; }
 gs_au_players() { echo 0; }
 gs_au_check() { PENDING=; [ "$PENDING_ON" = 1 ] && PENDING="$BUILD"; return 0; }
 gs_start() { echo s >> "$T/starts"; [ "$START_OK" = 1 ] && echo 1 > "$T/running"; return 0; }
