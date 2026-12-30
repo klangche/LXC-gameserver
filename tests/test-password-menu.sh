@@ -69,7 +69,7 @@ BOUT=$(SECRETS_PATH="$SECRETS" bash -c '. /usr/local/lib/gameserver/common.sh; D
 BOUT_TAR=$(ls "$BDIR"/backups/savegame-*.tar.gz 2>/dev/null | head -1)
 check "backup made" "1" "$([ -n "$BOUT_TAR" ] && echo 1 || echo 0)"
 check "backup holds the savegame and the server config" "1 1 0" \
-  "$(tar -tzf "$BOUT_TAR" | grep -c 'game/savegame/world.dat') $(tar -tzf "$BOUT_TAR" | grep -c 'game/server/enshrouded_server.json') $(tar -tzf "$BOUT_TAR" | grep -c 'enshrouded_server.exe')"
+  "$(tar -tzf "$BOUT_TAR" | grep -c '^savegame/world.dat$') $(tar -tzf "$BOUT_TAR" | grep -c '^server/enshrouded_server.json$') $(tar -tzf "$BOUT_TAR" | grep -c 'enshrouded_server.exe')"
 rm -rf "$BDIR"
 rm -rf "$GDIR"
 
