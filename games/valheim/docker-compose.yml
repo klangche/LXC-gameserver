@@ -14,6 +14,8 @@ services:
       - SERVER_NAME=${SERVER_NAME}
       - WORLD_NAME=${WORLD_NAME}
       - SERVER_PUBLIC=true
+      # The auto-update in this repo (gameserver-auto-update) is the only updater, with a backup first
+      - UPDATE_CRON=
     volumes:
       - ./config:/config
       - ./data:/opt/valheim

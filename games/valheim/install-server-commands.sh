@@ -54,7 +54,7 @@ SAVE_SUB=worlds_local
 SECRETS_FILE=passwords.env
 APP_ID=
 INSTALL_DIR=/opt/valheim
-PLAYER_QUERY=a2s:2457
+PLAYER_QUERY=udp:2456,2457,2458
 CHECK_APP_ID=896660
 VERSION_CHECK=
 PASSWORD_FIELDS="server password|SERVER_PASS"
@@ -750,7 +750,7 @@ gs_native_update() {
 #   - var CHECK_EVERY:e minut letas efter en ny image / nytt Steam-bygge / ny Minecraft-version
 #   - finns en uppdatering körs "update" direkt (om UPDATE_WHEN_ONLINE=on), annars när
 #     servern har varit tom i IDLE_MINUTES minuter.
-# Spelspecifikt i /etc/gameserver.conf: PLAYER_QUERY (a2s:PORT[,PORT] | minecraft | tomt),
+# Spelspecifikt i /etc/gameserver.conf: PLAYER_QUERY (a2s:PORT[,PORT] | udp:PORT[,PORT] | minecraft | tomt),
 # CHECK_APP_ID (Steam-app för att se nya byggen, tomt = bara image) och VERSION_CHECK (minecraft).
 
 AU_CONF=/etc/gameserver-autoupdate.conf
@@ -772,6 +772,7 @@ gs_au_load() {
   LAST_CHECK=0
   PENDING=
   LAST_TRY=
+  PKTS_LAST=
   if [ -f "$AU_STATE" ]
   then
     . "$AU_STATE"
@@ -795,6 +796,7 @@ IDLE_SINCE=$IDLE_SINCE
 LAST_CHECK=$LAST_CHECK
 PENDING='$PENDING'
 LAST_TRY='$LAST_TRY'
+PKTS_LAST='$PKTS_LAST'
 AUEOF
 }
 
@@ -822,6 +824,36 @@ gs_au_players() {
       docker exec "$CONTAINER" rcon-cli list 2>/dev/null | grep -oE 'There are [0-9]+' | grep -oE '[0-9]+'
       ;;
   esac
+}
+
+# PLAYER_QUERY=udp:PORT[,PORT] (servrar som inte är publika, t.ex. Valheim med SERVER_PUBLIC=false,
+# svarar inte på A2S). Räknar UDP-paket till portarna i iptables raw-tabellen mellan två kollar.
+# Sätter UDP_P till 0 (inga paket sedan förra kollen), 1 (paket) eller tomt (går inte att avgöra,
+# t.ex. första kollen, ingen iptables eller en omstart som nollställt räknaren). Tomt väntar alltid.
+gs_au_udp_players() {
+  local PORTS="$1" CUR
+  UDP_P=
+  command -v iptables > /dev/null 2>&1 || return 0
+  local RULE=(-p udp -m multiport --dports "$PORTS" -m comment --comment gameserver-autoupdate -j RETURN)
+  if ! iptables -t raw -C PREROUTING "${RULE[@]}" > /dev/null 2>&1
+  then
+    iptables -t raw -I PREROUTING "${RULE[@]}" > /dev/null 2>&1 || return 0
+    PKTS_LAST=
+    return 0
+  fi
+  CUR=$(iptables -t raw -nvxL PREROUTING 2>/dev/null | awk '/gameserver-autoupdate/ {print $1; exit}')
+  if [ -z "$CUR" ] || [ -z "$PKTS_LAST" ] || [ "$CUR" -lt "$PKTS_LAST" ]
+  then
+    PKTS_LAST=$CUR
+    return 0
+  fi
+  if [ "$CUR" = "$PKTS_LAST" ]
+  then
+    UDP_P=0
+  else
+    UDP_P=1
+  fi
+  PKTS_LAST=$CUR
 }
 
 gs_au_running() {
@@ -899,12 +931,16 @@ gs_au_run() {
   if ! gs_au_running
   then
     IDLE_SINCE=
+    PKTS_LAST=
     gs_au_save_state
     return 0
   fi
 
   # Håll koll på hur länge servern har varit tom
-  P=$(gs_au_players)
+  case "$PLAYER_QUERY" in
+    udp:*) gs_au_udp_players "${PLAYER_QUERY#udp:}"; P=$UDP_P ;;
+    *) P=$(gs_au_players) ;;
+  esac
   if [ "$P" = 0 ]
   then
     IDLE_SINCE=${IDLE_SINCE:-$NOW}
