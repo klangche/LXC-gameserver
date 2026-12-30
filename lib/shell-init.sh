@@ -34,7 +34,15 @@ gs_banner() {
   fi
   echo "    Status:   gameserver-status   gameserver-serverlog   gameserver-versions"
   echo "    Control:  gameserver-start    gameserver-stop        gameserver-restart"
-  echo "    Data:     gameserver-backup   gameserver-update      gameserver-password"
+  echo "    Data:     gameserver-backup   gameserver-update"
+  local PWN
+  PWN=$(sed -n 's/^PASSWORD_FIELDS=//p' /etc/gameserver.conf 2>/dev/null | tail -n1 | tr -d '"' | tr ',' '\n' | sed 's/|.*//;s/^ *//;s/ *$//' | paste -sd, - | sed 's/,/, /g')
+  if [ -n "$PWN" ]
+  then
+    echo "    Passwords: password  (show or change: $PWN)"
+  else
+    echo "    Passwords: password  (show or change)"
+  fi
   echo "    AI:       gameserver-mcp      (connect Claude or another AI, 3 steps)"
   if [ -f /usr/bin/update ] && grep -qi 'community-scripts' /usr/bin/update 2>/dev/null
   then

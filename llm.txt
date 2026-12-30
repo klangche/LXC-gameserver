@@ -20,6 +20,12 @@ plus a uniform set of in-LXC commands. One folder per game: games/<game>/ (lower
                                minecraft for rcon-cli, empty if unknown), CHECK_APP_ID (Steam dedicated-server app id
                                used to detect new builds, empty = only check for a newer image), VERSION_CHECK
                                (minecraft or empty)
+                               PASSWORD_FIELDS="Name|KEY,Name|KEY" (every password the menu shows; the KEYs must equal
+                               the ones in game.conf PASSWORDS and passwords.env), or PASSWORDS_NONE=1 if the game has none,
+                               PASSWORD_SOURCE="https://..." (official docs the fields and rules were checked against),
+                               optional PASSWORD_MIN=<n> and PASSWORD_NOT_IN_NAME=1. Check every field and rule against that
+                               documentation (not from memory) and write what was not verifiable in a # comment under it.
+                               `python3 tools/check-profiles.py` must pass.
    install-server-commands.sh  GENERATED: run `python3 tools/build-commands.py` after adding profile.conf.
                                Never edit it by hand; shared code lives in lib/.
 5. README.md                   Ports, passwords, and the LXC name format.

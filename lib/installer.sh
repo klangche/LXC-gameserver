@@ -174,8 +174,10 @@ mk gameserver-logs gs_logs
 mk gameserver-update gs_update
 mk gameserver-versions gs_versions
 mk gameserver-backup gs_backup
-mk gameserver-password 'gs_secrets "Did you save? Now run: gameserver-restart"'
-mk gameserver-passwords 'gs_secrets "Did you save? Now run: gameserver-restart"'
+mk gameserver-password 'gs_password "$@"'
+mk gameserver-passwords 'gs_password "$@"'
+mk password 'gs_password "$@"'
+mk passwords 'gs_password "$@"'
 mk gameserver-auto-update 'gs_autoupdate "$@"'
 mk gameserver-check 'gs_check "$@"'
 mk gameserver-mcp 'gs_mcp "$@"'
@@ -188,7 +190,7 @@ mv -f "$BIN/.gameserver-update-lxc.new" "$BIN/gameserver-update-lxc"
 
 # Äldre kommandonamn utan prefix (start, update, server-help, ...). /usr/local/bin/update skuggade
 # community-scripts-helperns egen /usr/bin/update. Bara våra egna stubbar tas bort; helperns filer rörs aldrig.
-for N in start stop restart status serverlog logs update update-game versions backup password passwords lösenord auto-update update-lxc server-check server-help
+for N in start stop restart status serverlog logs update update-game versions backup lösenord auto-update update-lxc server-check server-help
 do
   F="$BIN/$N"
   [ -e "$F" ] || continue

@@ -147,6 +147,21 @@ Every game folder has its own README with ports, passwords and LXC name.
 
 Fork the repo, copy an existing folder in `games/` (e.g. `games/valheim`), adapt it, and open a pull request. [llm.txt](llm.txt) contains exact instructions, so you can also hand it to an LLM and ask it to add your game. Please add the game to the table above.
 
+### Passwords for a new game
+
+Every game must describe its passwords, and CI (`tools/check-profiles.py`) fails without it:
+
+1. In `game.conf`, list every mandatory password as `"KEY|Label"` in `PASSWORDS`. The installer writes them to `passwords.env`.
+2. In `profile.conf`, list the same keys as `PASSWORD_FIELDS="Name|KEY,Name|KEY"`. The name is what the menu shows (`password`, banner line).
+   A game without passwords says `PASSWORDS_NONE=1` instead.
+3. Optional rules: `PASSWORD_MIN=<n>` (minimum length), `PASSWORD_NOT_IN_NAME=1` (not part of the server name).
+4. `PASSWORD_SOURCE="https://..."`: the official documentation the fields and rules were checked against. Write a `#` comment under it with what was checked and what was not (for example if a rule is community-documented only).
+5. Check the fields against the game's or image's official documentation, not against memory.
+   If a source cannot be reached, say so in the pull request.
+6. Run `python3 tools/build-commands.py` and `python3 tools/check-profiles.py`.
+
+The password menu, the banner line and the Proxmox installer all read these fields, so a new game gets the same behaviour without its own code.
+
 ## License
 
 Free to fork and use, MIT licensed.
