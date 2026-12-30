@@ -55,6 +55,9 @@ CONFEOF
 }
 
 # Fråga 1: vilket spel (hoppas över om servern redan har en config)
+# Ny installation (ingen config ännu): då erbjuds Portainer-agenten nedan
+FRESH=0
+[ -f "$CONF" ] || FRESH=1
 if [ ! -f "$CONF" ]
 then
   GAME="${1:-}"
@@ -176,6 +179,7 @@ mk gameserver-passwords 'gs_secrets "Did you save? Now run: gameserver-restart"'
 mk gameserver-auto-update 'gs_autoupdate "$@"'
 mk gameserver-check 'gs_check "$@"'
 mk gameserver-mcp 'gs_mcp "$@"'
+mk gameserver-portainer 'gs_portainer "$@"'
 mk gameserver-help 'gs_help "$@"'
 mk lxc-gameserver-help 'gs_help "$@"'
 printf '#!/bin/bash\nexec bash %s/update-lxc.sh "$@"\n' "$LIB_DIR" > "$BIN/.gameserver-update-lxc.new"
@@ -362,6 +366,20 @@ then
   # shellcheck disable=SC1090
   GDIR=$(. "$CONF"; echo "$DIR")
   sha256sum "$GDIR/docker-compose.yml" "$GDIR/install-server-commands.sh" > "$STATE_DIR/deployed.sha256"
+fi
+
+# Ny installation: erbjud Portainer-agenten (ja som förval). Inget frågas när skriptet körs utan terminal.
+if [ "$FRESH" = 1 ] && [ -x /usr/local/bin/gameserver-portainer ]
+then
+  PT_ANS=j
+  if [ -t 0 ]
+  then
+    read -r -p "Lägg till Portainer-agenten (visar containrarna i Portainer)? [J/n]: " PT_ANS || PT_ANS=j
+  fi
+  case "${PT_ANS:-j}" in
+    n | N | nej | no) echo "Portainer-agenten hoppades över. Lägg till senare: gameserver-portainer enable" ;;
+    *) /usr/local/bin/gameserver-portainer enable || echo "Varning: Portainer-agenten startade inte. Kör gameserver-portainer senare." ;;
+  esac
 fi
 
 echo
