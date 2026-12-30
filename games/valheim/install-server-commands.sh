@@ -1556,13 +1556,12 @@ GS_BANNER_SHOWN=1
 gs_banner() {
   echo
   echo "  Server commands (full list: gameserver-help)"
-  echo "    gameserver-status      server status and last log lines"
-  echo "    gameserver-serverlog   live server log (Ctrl+C to quit)"
-  echo "    gameserver-backup      back up the savegame"
-  echo "    gameserver-update      update the game (backs up first)"
+  echo "    Status:   gameserver-status   gameserver-serverlog   gameserver-versions"
+  echo "    Control:  gameserver-start    gameserver-stop        gameserver-restart"
+  echo "    Data:     gameserver-backup   gameserver-update      gameserver-password"
   if [ -f /usr/bin/update ] && grep -qi 'community-scripts' /usr/bin/update 2>/dev/null
   then
-    echo "    update                 update the Proxmox helper (community-scripts)"
+    echo "    Helper:   update              (Proxmox community-scripts)"
   fi
   echo
 }
