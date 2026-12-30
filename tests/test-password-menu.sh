@@ -65,7 +65,7 @@ mkdir -p "$BDIR/game/savegame" "$BDIR/game/server"
 echo world > "$BDIR/game/savegame/world.dat"
 printf '{"userGroups":[]}' > "$BDIR/game/server/enshrouded_server.json"
 echo binary > "$BDIR/game/server/enshrouded_server.exe"
-BOUT=$(SECRETS_PATH="$SECRETS" bash -c '. /usr/local/lib/gameserver/common.sh; DIR='"$BDIR"'; DATA_DIR=game; SAVE_SUB="savegame server/enshrouded_server.json"; gs_docker_backup' 2>&1)
+BOUT=$(SECRETS_PATH="$SECRETS" bash -c '. /usr/local/lib/gameserver/common.sh; DIR='"$BDIR"'; DATA_DIR=game; SAVE_CONFIG=; SAVE_SUB="savegame server/enshrouded_server.json"; gs_docker_backup' 2>&1)
 BOUT_TAR=$(ls "$BDIR"/backups/savegame-*.tar.gz 2>/dev/null | head -1)
 check "backup made" "1" "$([ -n "$BOUT_TAR" ] && echo 1 || echo 0)"
 check "backup holds the savegame and the server config" "1 1 0" \
