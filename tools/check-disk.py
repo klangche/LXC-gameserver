@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Check every game's disk size (CI).
 
-Each games/<game>/game.conf must set GAME_DISK to a whole number of GB, and docs/disk-sizing.md must
-have a table row for that game with the same value in its `GAME_DISK` column. See that document for
-how the values are chosen.
+Each games/<game>/game.conf sets GAME_DISK in whole GB. docs/disk-sizing.md has one table row per
+game: Game | GAME_DISK | Need | Parts | Source. The check fails if a game has no row, if the row's
+GAME_DISK differs from game.conf, if Parts or Source is empty, or if GAME_DISK is below Need / 0.8.
 """
 import pathlib
 import re
@@ -13,26 +13,42 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 DOC = ROOT / "docs" / "disk-sizing.md"
 errors = []
 
-doc_rows = {}
+rows = {}
 for line in DOC.read_text().splitlines():
+    if not line.startswith("|") or line.startswith("|---"):
+        continue
     cells = [c.strip() for c in line.strip().strip("|").split("|")]
-    if len(cells) >= 2 and cells[1].isdigit():
-        doc_rows[cells[0]] = cells[1]
+    if len(cells) == 5 and cells[1].isdigit():
+        rows[cells[0]] = cells
 
 games = sorted(p.parent.name for p in (ROOT / "games").glob("*/game.conf"))
 for game in games:
+    conf = (ROOT / "games" / game / "game.conf").read_text()
     where = "games/%s/game.conf" % game
-    m = re.search(r'^GAME_DISK=(\S+)$', (ROOT / "games" / game / "game.conf").read_text(), re.M)
-    if not m or not m.group(1).isdigit():
-        errors.append("%s: GAME_DISK must be a whole number of GB" % where)
+    disk = re.search(r'^GAME_DISK=(\S+)$', conf, re.M)
+    title = re.search(r'^TITLE="(.*)"$', conf, re.M)
+    if not disk or not disk.group(1).isdigit() or not title:
+        errors.append("%s: needs TITLE and GAME_DISK as a whole number of GB" % where)
         continue
-    title = re.search(r'^TITLE="(.*)"$', (ROOT / "games" / game / "game.conf").read_text(), re.M).group(1)
-    row = doc_rows.get(title)
+    disk = int(disk.group(1))
+    row = rows.get(title.group(1))
     if row is None:
-        errors.append("docs/disk-sizing.md: no table row for '%s' (%s)" % (title, game))
-    elif row != m.group(1):
-        errors.append("docs/disk-sizing.md: %s is %s GB there but GAME_DISK=%s in %s"
-                      % (title, row, m.group(1), where))
+        errors.append("docs/disk-sizing.md: no table row for '%s' (%s)" % (title.group(1), game))
+        continue
+    _, doc_disk, need, parts, source = row
+    if int(doc_disk) != disk:
+        errors.append("docs/disk-sizing.md: %s says %s GB but GAME_DISK=%d in %s"
+                      % (title.group(1), doc_disk, disk, where))
+    try:
+        need_gb = float(need)
+    except ValueError:
+        errors.append("docs/disk-sizing.md: %s Need '%s' is not a number" % (title.group(1), need))
+        continue
+    if not parts or not source:
+        errors.append("docs/disk-sizing.md: %s must state its Parts and Source" % title.group(1))
+    if disk < need_gb / 0.8:
+        errors.append("docs/disk-sizing.md: %s GAME_DISK=%d is below Need %.2f / 0.8 = %.2f GB"
+                      % (title.group(1), disk, need_gb, need_gb / 0.8))
 
 if errors:
     print("\n".join(errors))
