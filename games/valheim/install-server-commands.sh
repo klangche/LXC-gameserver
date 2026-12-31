@@ -54,7 +54,7 @@ SAVE_SUB=worlds_local
 SECRETS_FILE=passwords.env
 APP_ID=
 INSTALL_DIR=/opt/valheim
-PLAYER_QUERY=a2s:2457
+PLAYER_QUERY=udp:2456,2457,2458
 CHECK_APP_ID=896660
 VERSION_CHECK=
 PASSWORD_FIELDS="server password|SERVER_PASS"
@@ -385,14 +385,80 @@ gs_docker_start() {
 }
 
 gs_docker_stop() {
+  gs_au_forget_revive
   cd "$DIR" && docker compose down && echo "Server stopped."
 }
 
 gs_docker_restart() {
   cd "$DIR" || exit 1
-  docker compose down
-  docker compose up -d
+  docker compose down || { echo "Could not stop the server. Check: gameserver-status"; return 1; }
+  docker compose up -d || { echo "Could not start the server. Check: gameserver-serverlog"; return 1; }
+  gs_docker_running || { echo "The server did not come up. Check: gameserver-serverlog"; return 1; }
   echo "Server restarting..."
+}
+
+# Alla portar som compose-filen publicerar syns på värden (tomt krav = host-nätverk, då klart direkt)
+gs_docker_ports_ok() {
+  local P
+  for P in $(docker inspect -f '{{range $p, $b := .HostConfig.PortBindings}}{{$p}} {{end}}' "$CONTAINER" 2>/dev/null)
+  do
+    [ -n "$(docker port "$CONTAINER" "$P" 2>/dev/null)" ] || return 1
+  done
+  return 0
+}
+
+# Väntar (högst GS_START_WAIT sekunder, standard 60) tills containern kör OCH dess portar är publicerade.
+# Kör men utan portar: återskapas en gång (--force-recreate). Fortfarande utan portar: "NOT reachable", exit 1.
+gs_docker_running() {
+  local WAIT="${GS_START_WAIT:-60}" LIM=6 T=0 STATE RECREATED=0
+  [ "$WAIT" -lt "$LIM" ] && LIM=0
+  while :
+  do
+    STATE=$(timeout 15 docker inspect -f '{{.State.Status}}' "$CONTAINER" 2>/dev/null)
+    if [ "$STATE" = running ]
+    then
+      gs_docker_ports_ok && return 0
+      if [ "$RECREATED" = 0 ] && [ "$T" -ge "$LIM" ]
+      then
+        RECREATED=1
+        echo "The container runs without its published ports; recreating it..."
+        (cd "$DIR" && docker compose up -d --force-recreate) > /dev/null 2>&1
+        gs_docker_ports_ok && return 0
+      fi
+    fi
+    if [ "$T" -ge "$WAIT" ]
+    then
+      [ "$STATE" = running ] && echo "The server runs but is NOT reachable: its ports are not published. Check: gameserver-status, and whether another program uses the port."
+      return 1
+    fi
+    sleep 3
+    T=$((T + 3))
+  done
+}
+
+# Startad och nåbar? Docker: gs_docker_running. Native: tjänsten är aktiv.
+gs_au_up() {
+  if [ "$MODE" = docker ]
+  then
+    gs_docker_running
+  else
+    gs_au_running
+  fi
+}
+
+# Felmeddelande när uppdateringen stannar mitt i. Startar servern igen med filerna som finns på disken
+# (uppdateringen räknas inte som klar). Exit 1 alltid.
+gs_docker_update_fail() {
+  echo "UPDATE FAILED: $1"
+  echo "Starting the server again with the files on disk..."
+  (cd "$DIR" && docker compose up -d) > /dev/null 2>&1
+  if gs_docker_running
+  then
+    echo "The server is running again. The update was NOT done. Try again later."
+  else
+    echo "The server is NOT running. Check: gameserver-status, gameserver-serverlog"
+  fi
+  return 1
 }
 
 gs_docker_status() {
@@ -584,12 +650,14 @@ gs_docker_update() {
   echo "Backing up savegame..."
   gs_docker_backup || { echo "Backup failed, aborting update."; exit 1; }
   echo "Updating image..."
-  docker compose pull
-  docker compose up -d
+  # Ingen ändring på servern än: avbryt utan att starta om något
+  docker compose pull || { echo "UPDATE FAILED: image pull failed. The server was not changed."; exit 1; }
+  docker compose up -d || { gs_docker_update_fail "could not start the new container"; exit 1; }
   if [ -z "$APP_ID" ]
   then
     echo "Restarting server (the image updates the game files on start)..."
-    docker compose restart
+    docker compose restart || { gs_docker_update_fail "restart failed"; exit 1; }
+    gs_docker_running || { gs_docker_update_fail "the server is not running after the restart"; exit 1; }
     echo "Done."
     gs_docker_versions
     return 0
@@ -597,7 +665,7 @@ gs_docker_update() {
   gs_docker_find_steamcmd
   if [ -z "$SC" ]
   then
-    echo "steamcmd not found in container"
+    gs_docker_update_fail "steamcmd not found in container"
     exit 1
   fi
   echo "Updating game files..."
@@ -605,10 +673,11 @@ gs_docker_update() {
   then
     echo "Update failed, moving appmanifest aside and validating..."
     docker exec -u steam "$CONTAINER" mv -f "$M" "$M.old"
-    gs_docker_run_steam validate || { echo "Update failed again"; exit 1; }
+    gs_docker_run_steam validate || { gs_docker_update_fail "game files could not be updated"; exit 1; }
   fi
   echo "Restarting server..."
-  docker compose restart
+  docker compose restart || { gs_docker_update_fail "restart failed"; exit 1; }
+  gs_docker_running || { gs_docker_update_fail "the server is not running after the restart"; exit 1; }
   echo "Done."
   gs_docker_versions
 }
@@ -629,6 +698,7 @@ gs_native_start() {
 }
 
 gs_native_stop() {
+  gs_au_forget_revive
   systemctl stop "$SERVICE" && echo "Server stopped."
 }
 
@@ -738,7 +808,11 @@ gs_native_update() {
   if [ "$WAS" = "active" ]
   then
     echo "Starting server..."
-    systemctl start "$SERVICE"
+    if ! systemctl start "$SERVICE" || ! sleep 3 || ! systemctl is-active --quiet "$SERVICE"
+    then
+      echo "UPDATE FAILED: the server did not start after the update. Check: gameserver-serverlog"
+      exit 1
+    fi
   fi
   echo "Done."
   gs_native_versions
@@ -750,7 +824,7 @@ gs_native_update() {
 #   - var CHECK_EVERY:e minut letas efter en ny image / nytt Steam-bygge / ny Minecraft-version
 #   - finns en uppdatering körs "update" direkt (om UPDATE_WHEN_ONLINE=on), annars när
 #     servern har varit tom i IDLE_MINUTES minuter.
-# Spelspecifikt i /etc/gameserver.conf: PLAYER_QUERY (a2s:PORT[,PORT] | minecraft | tomt),
+# Spelspecifikt i /etc/gameserver.conf: PLAYER_QUERY (a2s:PORT[,PORT] | udp:PORT[,PORT] | minecraft | tomt),
 # CHECK_APP_ID (Steam-app för att se nya byggen, tomt = bara image) och VERSION_CHECK (minecraft).
 
 AU_CONF=/etc/gameserver-autoupdate.conf
@@ -758,6 +832,13 @@ AU_STATE_DIR=/var/lib/gameserver
 AU_STATE="$AU_STATE_DIR/auto-update.state"
 AU_LOG=/var/log/gameserver-autoupdate.log
 AU_QUERY=/usr/local/lib/gameserver/gsquery.py
+# Paket per minut till spelets UDP-portar som räknas som "någon är inne" (för PLAYER_QUERY=udp:).
+# Valt lågt med marginal: image-skriptet i lloesche/valheim-server-docker räknar som upptaget över
+# IDLE_DATAGRAM_MAX_COUNT=30 datagram på IDLE_DATAGRAM_WINDOW=3 s (= 600/min). 10/min tål några stray-paket.
+AU_UDP_BUSY=10
+# Misslyckad uppdatering: nytt försök efter 60, 120 min; ge upp efter 3 försök tills en nyare version kommer
+AU_MAX_TRIES=3
+AU_RETRY_MIN=60
 
 gs_au_load() {
   AUTO_UPDATE=on
@@ -772,6 +853,13 @@ gs_au_load() {
   LAST_CHECK=0
   PENDING=
   LAST_TRY=
+  LAST_RESULT=
+  AU_FAILS=0
+  NEXT_TRY=0
+  REVIVE=0
+  REVIVE_N=0
+  NEXT_REVIVE=0
+  PKTS_LAST=
   if [ -f "$AU_STATE" ]
   then
     . "$AU_STATE"
@@ -795,6 +883,13 @@ IDLE_SINCE=$IDLE_SINCE
 LAST_CHECK=$LAST_CHECK
 PENDING='$PENDING'
 LAST_TRY='$LAST_TRY'
+PKTS_LAST='$PKTS_LAST'
+LAST_RESULT='$LAST_RESULT'
+AU_FAILS=$AU_FAILS
+NEXT_TRY=$NEXT_TRY
+REVIVE=$REVIVE
+REVIVE_N=$REVIVE_N
+NEXT_REVIVE=$NEXT_REVIVE
 AUEOF
 }
 
@@ -822,6 +917,37 @@ gs_au_players() {
       docker exec "$CONTAINER" rcon-cli list 2>/dev/null | grep -oE 'There are [0-9]+' | grep -oE '[0-9]+'
       ;;
   esac
+}
+
+# PLAYER_QUERY=udp:PORT[,PORT] (servrar som inte är publika, t.ex. Valheim med SERVER_PUBLIC=false,
+# svarar inte på A2S). Räknar UDP-paket till portarna i iptables raw-tabellen mellan två kollar.
+# Sätter UDP_P till 0 (högst AU_UDP_BUSY paket sedan förra kollen: tomt eller några stray-paket),
+# 1 (fler: någon är inne) eller tomt (går inte att avgöra, t.ex. första kollen, ingen iptables
+# eller en omstart som nollställt räknaren). Tomt väntar alltid.
+gs_au_udp_players() {
+  local PORTS="$1" CUR
+  UDP_P=
+  command -v iptables > /dev/null 2>&1 || return 0
+  local RULE=(-p udp -m multiport --dports "$PORTS" -m comment --comment gameserver-autoupdate -j RETURN)
+  if ! iptables -t raw -C PREROUTING "${RULE[@]}" > /dev/null 2>&1
+  then
+    iptables -t raw -I PREROUTING "${RULE[@]}" > /dev/null 2>&1 || return 0
+    PKTS_LAST=
+    return 0
+  fi
+  CUR=$(iptables -t raw -nvxL PREROUTING 2>/dev/null | awk '/gameserver-autoupdate/ {print $1; exit}')
+  if [ -z "$CUR" ] || [ -z "$PKTS_LAST" ] || [ "$CUR" -lt "$PKTS_LAST" ]
+  then
+    PKTS_LAST=$CUR
+    return 0
+  fi
+  if [ $((CUR - PKTS_LAST)) -le "$AU_UDP_BUSY" ]
+  then
+    UDP_P=0
+  else
+    UDP_P=1
+  fi
+  PKTS_LAST=$CUR
 }
 
 gs_au_running() {
@@ -895,16 +1021,26 @@ gs_au_run() {
   [ "$AUTO_UPDATE" = on ] || return 0
   NOW=$(date +%s)
 
-  # En stoppad server lämnas i fred (update skulle starta den)
+  # En stoppad server lämnas i fred (update skulle starta den), utom när en misslyckad uppdatering
+  # lämnade den nedstängd (REVIVE=1). Den som stoppade den själv har REVIVE=0 (gameserver-stop).
   if ! gs_au_running
   then
     IDLE_SINCE=
+    PKTS_LAST=
+    if [ "$REVIVE" = 1 ] && [ "$NOW" -ge "$NEXT_REVIVE" ]
+    then
+      gs_au_revive
+    fi
     gs_au_save_state
     return 0
   fi
+  REVIVE=0
 
   # Håll koll på hur länge servern har varit tom
-  P=$(gs_au_players)
+  case "$PLAYER_QUERY" in
+    udp:*) gs_au_udp_players "${PLAYER_QUERY#udp:}"; P=$UDP_P ;;
+    *) P=$(gs_au_players) ;;
+  esac
   if [ "$P" = 0 ]
   then
     IDLE_SINCE=${IDLE_SINCE:-$NOW}
@@ -916,9 +1052,9 @@ gs_au_run() {
   then
     LAST_CHECK=$NOW
     gs_au_check
-    if [ -n "$PENDING" ] && [ "$PENDING" = "$LAST_TRY" ]
+    if [ -n "$PENDING" ] && [ "$PENDING" = "$LAST_TRY" ] && { [ "$LAST_RESULT" != fail ] || [ "$AU_FAILS" -ge "$AU_MAX_TRIES" ] || [ "$NOW" -lt "$NEXT_TRY" ]; }
     then
-      # Samma uppdatering har redan körts utan att gå igenom; försök inte om och om igen
+      # Redan körd: gått igenom, eller misslyckad och väntar på nästa försök, eller ger upp (max AU_MAX_TRIES)
       PENDING=
     elif [ -n "$PENDING" ]
     then
@@ -942,17 +1078,61 @@ gs_au_run() {
       gs_au_save_state
       return 0
     fi
+    [ "$PENDING" != "$LAST_TRY" ] && AU_FAILS=0
     LAST_TRY=$PENDING
     PENDING=
     gs_au_save_state
     if (gs_update) >> "$AU_LOG" 2>&1
     then
       gs_au_log "Update finished"
+      LAST_RESULT=ok
+      AU_FAILS=0
+      NEXT_TRY=0
     else
-      gs_au_log "Update FAILED, see the lines above"
+      AU_FAILS=$((AU_FAILS + 1))
+      LAST_RESULT=fail
+      if [ "$AU_FAILS" -ge "$AU_MAX_TRIES" ]
+      then
+        gs_au_log "Update FAILED $AU_FAILS times for $LAST_TRY: giving up until a newer version. Run gameserver-update by hand and read gameserver-serverlog."
+      else
+        NEXT_TRY=$((NOW + AU_RETRY_MIN * 60 * AU_FAILS))
+        gs_au_log "Update FAILED (attempt $AU_FAILS of $AU_MAX_TRIES), see the lines above. Next try after $(date -d "@$NEXT_TRY" '+%H:%M')."
+      fi
+      if ! gs_au_up
+      then
+        REVIVE=1
+        REVIVE_N=0
+        NEXT_REVIVE=$NOW
+        gs_au_log "The server is stopped after the failed update; the timer will start it again."
+      fi
     fi
     IDLE_SINCE=
   fi
+  gs_au_save_state
+}
+
+# Startar om servern efter en misslyckad uppdatering (högst AU_MAX_TRIES försök, ett i timmen)
+gs_au_revive() {
+  REVIVE_N=$((REVIVE_N + 1))
+  NEXT_REVIVE=$(( $(date +%s) + 3600 ))
+  if (gs_start) >> "$AU_LOG" 2>&1 && gs_au_up
+  then
+    gs_au_log "Server started again after the failed update."
+    REVIVE=0
+  elif [ "$REVIVE_N" -ge "$AU_MAX_TRIES" ]
+  then
+    gs_au_log "Could not start the server after the failed update ($REVIVE_N tries): giving up. Start it by hand with gameserver-start, then read gameserver-serverlog."
+    REVIVE=0
+  else
+    gs_au_log "Could not start the server (try $REVIVE_N of $AU_MAX_TRIES); next try in 60 min."
+  fi
+  gs_au_save_state
+}
+
+# Kallas av gameserver-stop: en stopp som någon gjort själv ska inte ångras av timern
+gs_au_forget_revive() {
+  gs_au_load
+  REVIVE=0
   gs_au_save_state
 }
 
@@ -2281,6 +2461,13 @@ main() {
     sed 's/^/      /' "$WORK/gen.check"
   fi
 
+  # Inställningar som den nya compose-filen läser från .env (t.ex. SERVER_PUBLIC): flyttas över, annars stoppas uppdateringen
+  if [ "$COMPOSE_CHANGED" = 1 ] && [ -f "$DIR/docker-compose.yml" ]
+  then
+    ul_env_carry "$DIR/docker-compose.yml" "$WORK/docker-compose.yml" check || BLOCKED=1
+    ul_env_dropped "$DIR/docker-compose.yml" "$WORK/docker-compose.yml"
+  fi
+
   # Datamigrering: ändrade volymer eller containernamn betyder att speldata flyttar
   if [ "$COMPOSE_CHANGED" = 1 ] && [ -f "$DIR/docker-compose.yml" ]
   then
@@ -2632,12 +2819,70 @@ gs_old_cmd_list() {
   echo start stop restart status serverlog logs update update-game versions backup password passwords lösenord auto-update update-lxc server-check server-help
 }
 
+# ---- inställningar som flyttas från den gamla compose-filen (eller den körande containern) till .env
+# Den nya compose-filen läser ${NAMN:-standard} från .env. Saknas NAMN i .env används värdet som gäller nu;
+# går det inte att läsa stoppas uppdateringen (standardvärdet kan vara ett annat). Värden skrivs aldrig ut.
+ul_compose_literal() {  # NAMN FIL: värdet som står bokstavligt i environment-listan
+  grep -E "^[[:space:]]*-[[:space:]]*$1=" "$2" 2> /dev/null | tail -n 1 \
+    | sed -E "s/^[[:space:]]*-[[:space:]]*$1=//; s/[[:space:]]+$//; s/^[\"']//; s/[\"']$//" | grep -v '[$]' || true
+}
+
+ul_container_value() {  # NAMN: värdet i den körande containern, tomt om den inte kör
+  [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2> /dev/null)" = true ] || return 0
+  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$CONTAINER" 2> /dev/null | sed -n "s/^$1=//p" | head -n 1
+}
+
+ul_env_carry() {  # GAMMAL_COMPOSE NY_COMPOSE check|apply
+  local N OLDV CONTV V BAD=0
+  for N in $(grep -oE '[$][{][A-Z][A-Z0-9_]*' "$2" | sed 's/^[$][{]//' | sort -u)
+  do
+    grep -q "^$N=" "$DIR/.env" 2> /dev/null && continue
+    OLDV=$(ul_compose_literal "$N" "$1")
+    CONTV=$(ul_container_value "$N")
+    if [ -n "$OLDV" ] && [ -n "$CONTV" ] && [ "$OLDV" != "$CONTV" ]
+    then
+      echo "  STOP: $N in the old compose file and in the running container differ. Nothing changed; set $N in $DIR/.env by hand."
+      BAD=1
+      continue
+    fi
+    V="${CONTV:-$OLDV}"
+    if [ -z "$V" ]
+    then
+      echo "  STOP: cannot read $N from the old compose file or the running container. Nothing changed; add $N=... to $DIR/.env by hand."
+      BAD=1
+      continue
+    fi
+    if [ "$3" = apply ]
+    then
+      echo "$N=$V" >> "$DIR/.env" || return 1
+      echo "  + .env: $N kept from the old setup (value not shown)"
+    else
+      echo "  will keep $N in .env from the old setup (value not shown)"
+    fi
+  done
+  return "$BAD"
+}
+
+# Namn som den gamla compose-filen satte men den nya inte gör (bara namnen visas)
+ul_env_dropped() {  # GAMMAL NY
+  local N
+  for N in $(grep -E '^[[:space:]]*-[[:space:]]*[A-Z][A-Z0-9_]*=' "$1" | sed -E 's/^[[:space:]]*-[[:space:]]*([A-Z0-9_]+)=.*/\1/' | sort -u)
+  do
+    grep -qE "^[[:space:]]*-[[:space:]]*$N=" "$2" || echo "  note: the old compose file set $N; the new one does not (kept only if it is in .env)"
+  done
+}
+
 # Lägger in filerna och kör den nya installationen
 ul_apply() {
   local F STAMP OWN MODEBITS
   STAMP=$(date +%Y%m%d-%H%M%S)
   echo "  + git merge --ff-only origin/$REPO_BRANCH"
   git -C "$REPO_DIR" merge -q --ff-only "origin/$REPO_BRANCH" || return 1
+
+  if [ "$COMPOSE_CHANGED" = 1 ] && [ -f "$DIR/docker-compose.yml" ]
+  then
+    ul_env_carry "$DIR/docker-compose.yml" "$WORK/docker-compose.yml" apply || return 1
+  fi
 
   if [ -f "$WORK/docker-compose.yml" ] && [ "$COMPOSE_CHANGED" = 1 ]
   then
@@ -2842,8 +3087,11 @@ ul_rollback() {
   return 0
 }
 
-main "$@"
-exit $?
+if [ "${UPDATE_LXC_NO_MAIN:-0}" != 1 ]
+then
+  main "$@"
+  exit $?
+fi
 GS_EOF_UPDATE
 chmod +x "$LIB_DIR/.update-lxc.sh.new"
 mv -f "$LIB_DIR/.update-lxc.sh.new" "$LIB_DIR/update-lxc.sh"

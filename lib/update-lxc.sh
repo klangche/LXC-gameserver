@@ -287,6 +287,13 @@ main() {
     sed 's/^/      /' "$WORK/gen.check"
   fi
 
+  # Inställningar som den nya compose-filen läser från .env (t.ex. SERVER_PUBLIC): flyttas över, annars stoppas uppdateringen
+  if [ "$COMPOSE_CHANGED" = 1 ] && [ -f "$DIR/docker-compose.yml" ]
+  then
+    ul_env_carry "$DIR/docker-compose.yml" "$WORK/docker-compose.yml" check || BLOCKED=1
+    ul_env_dropped "$DIR/docker-compose.yml" "$WORK/docker-compose.yml"
+  fi
+
   # Datamigrering: ändrade volymer eller containernamn betyder att speldata flyttar
   if [ "$COMPOSE_CHANGED" = 1 ] && [ -f "$DIR/docker-compose.yml" ]
   then
@@ -638,12 +645,70 @@ gs_old_cmd_list() {
   echo start stop restart status serverlog logs update update-game versions backup password passwords lösenord auto-update update-lxc server-check server-help
 }
 
+# ---- inställningar som flyttas från den gamla compose-filen (eller den körande containern) till .env
+# Den nya compose-filen läser ${NAMN:-standard} från .env. Saknas NAMN i .env används värdet som gäller nu;
+# går det inte att läsa stoppas uppdateringen (standardvärdet kan vara ett annat). Värden skrivs aldrig ut.
+ul_compose_literal() {  # NAMN FIL: värdet som står bokstavligt i environment-listan
+  grep -E "^[[:space:]]*-[[:space:]]*$1=" "$2" 2> /dev/null | tail -n 1 \
+    | sed -E "s/^[[:space:]]*-[[:space:]]*$1=//; s/[[:space:]]+$//; s/^[\"']//; s/[\"']$//" | grep -v '[$]' || true
+}
+
+ul_container_value() {  # NAMN: värdet i den körande containern, tomt om den inte kör
+  [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2> /dev/null)" = true ] || return 0
+  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$CONTAINER" 2> /dev/null | sed -n "s/^$1=//p" | head -n 1
+}
+
+ul_env_carry() {  # GAMMAL_COMPOSE NY_COMPOSE check|apply
+  local N OLDV CONTV V BAD=0
+  for N in $(grep -oE '[$][{][A-Z][A-Z0-9_]*' "$2" | sed 's/^[$][{]//' | sort -u)
+  do
+    grep -q "^$N=" "$DIR/.env" 2> /dev/null && continue
+    OLDV=$(ul_compose_literal "$N" "$1")
+    CONTV=$(ul_container_value "$N")
+    if [ -n "$OLDV" ] && [ -n "$CONTV" ] && [ "$OLDV" != "$CONTV" ]
+    then
+      echo "  STOP: $N in the old compose file and in the running container differ. Nothing changed; set $N in $DIR/.env by hand."
+      BAD=1
+      continue
+    fi
+    V="${CONTV:-$OLDV}"
+    if [ -z "$V" ]
+    then
+      echo "  STOP: cannot read $N from the old compose file or the running container. Nothing changed; add $N=... to $DIR/.env by hand."
+      BAD=1
+      continue
+    fi
+    if [ "$3" = apply ]
+    then
+      echo "$N=$V" >> "$DIR/.env" || return 1
+      echo "  + .env: $N kept from the old setup (value not shown)"
+    else
+      echo "  will keep $N in .env from the old setup (value not shown)"
+    fi
+  done
+  return "$BAD"
+}
+
+# Namn som den gamla compose-filen satte men den nya inte gör (bara namnen visas)
+ul_env_dropped() {  # GAMMAL NY
+  local N
+  for N in $(grep -E '^[[:space:]]*-[[:space:]]*[A-Z][A-Z0-9_]*=' "$1" | sed -E 's/^[[:space:]]*-[[:space:]]*([A-Z0-9_]+)=.*/\1/' | sort -u)
+  do
+    grep -qE "^[[:space:]]*-[[:space:]]*$N=" "$2" || echo "  note: the old compose file set $N; the new one does not (kept only if it is in .env)"
+  done
+}
+
 # Lägger in filerna och kör den nya installationen
 ul_apply() {
   local F STAMP OWN MODEBITS
   STAMP=$(date +%Y%m%d-%H%M%S)
   echo "  + git merge --ff-only origin/$REPO_BRANCH"
   git -C "$REPO_DIR" merge -q --ff-only "origin/$REPO_BRANCH" || return 1
+
+  if [ "$COMPOSE_CHANGED" = 1 ] && [ -f "$DIR/docker-compose.yml" ]
+  then
+    ul_env_carry "$DIR/docker-compose.yml" "$WORK/docker-compose.yml" apply || return 1
+  fi
 
   if [ -f "$WORK/docker-compose.yml" ] && [ "$COMPOSE_CHANGED" = 1 ]
   then
@@ -848,5 +913,8 @@ ul_rollback() {
   return 0
 }
 
-main "$@"
-exit $?
+if [ "${UPDATE_LXC_NO_MAIN:-0}" != 1 ]
+then
+  main "$@"
+  exit $?
+fi
